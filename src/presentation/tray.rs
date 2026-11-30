@@ -221,7 +221,9 @@ impl Ui {
 
     fn sign_out<T: 'static>(&mut self, target: &EventLoopWindowTarget<T>) {
         self.login = None;
-        login_window::clear_profile(&self.webview_profile);
+        if let Err(e) = login_window::clear_profile(&self.webview_profile) {
+            eprintln!("warning: {e:#}");
+        }
         let _ = self.poller.send(self.state.sign_out());
         self.refresh(target);
     }
