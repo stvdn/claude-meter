@@ -25,11 +25,23 @@ These cover process and preferences that can't be inferred from the code.
   - Keep formatting, renames, and generated files in separate commits from logic changes.
 - Reference issues in the footer: `Closes #123`.
 - Never commit secrets, `.env` files, or debug leftovers.
-- Only commit when asked. Never amend or rewrite pushed commits.
+- Commit when a task is done, as part of opening its PR (see Pull requests); otherwise only when asked.
+- Never amend or rewrite pushed commits.
 - Don't reference AI agents or tools: no `Co-Authored-By` trailers for agents, no "Generated with ..." lines.
 
 ## Pull requests
 
+- Every finished task ends in a PR. Don't ask first; do these steps in order:
+  1. Run checks (see Checks).
+  2. Review all of the branch's changes against `main`, committed and uncommitted, in two
+     **new subagents** run in parallel, each with a fresh context (not the session that wrote the code):
+     - `/code-review medium`
+     - `/security-review`
+  3. Fix confirmed findings, then re-run the related checks.
+  4. Commit the work, fixes included in the commits they belong to (see Commits).
+  5. Push the branch and open the PR as a **draft**.
+  6. List review findings you didn't fix, and why, under **Notes**.
+- If I say I'm still working (or "wip"), don't commit, review, or open the PR yet.
 - Title follows the same Conventional Commits format.
 - Description must include:
   - **What**: what changed
@@ -55,10 +67,11 @@ These cover process and preferences that can't be inferred from the code.
 - Checks pass (see above).
 - No leftover TODOs, console logs, or commented-out code.
 - Docs/README updated if behavior or setup changed.
+- The PR is open (see Pull requests).
 
 ## Ask first before
 
-- Pushing, opening a PR, or merging.
+- Merging.
 - Adding or upgrading dependencies.
 - Changing database schema, public APIs, or CI config.
 - Deleting files or running destructive commands (`reset --hard`, `push --force`, `rm -rf`).
