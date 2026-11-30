@@ -47,7 +47,12 @@ These cover process and preferences that can't be inferred from the code.
   - **What**: what changed
   - **Why**: the problem or motivation
   - **How to test**: steps to verify
-  - **Notes**: risks, follow-ups, screenshots for UI changes
+  - **Notes**: risks, follow-ups
+  - **Screenshots**: for visible changes (UI, output, docs rendering), add before/after images side by side when possible:
+
+    | Before | After |
+    | ------ | ----- |
+    | ![before](url) | ![after](url) |
 - Keep PRs small; split if it's over ~400 lines of real changes.
 - Open as **draft** until checks pass and it's ready for review.
 - Link the related issue.
