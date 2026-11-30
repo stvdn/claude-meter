@@ -50,7 +50,8 @@ fn main() {
         }
         Some("--logout") => {
             attach_console();
-            cli::logout(&CredentialStore, &webview_profile());
+            let code = cli::logout(&CredentialStore, &webview_profile());
+            std::process::exit(code)
         }
         Some(_) => {
             attach_console();
