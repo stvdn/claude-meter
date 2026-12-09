@@ -105,10 +105,31 @@ impl LoginWindow {
     }
 }
 
-/// Sign-out: forget the login window's browser profile too. Best effort, since
-/// WebView2 can hold files open for a moment after its window closes.
-pub fn clear_profile(profile: &Path) {
-    let _ = std::fs::remove_dir_all(profile);
+/// How often, and how far apart, to try deleting the profile. WebView2's browser
+/// processes can keep files open for a moment after the window closes.
+const CLEAR_ATTEMPTS: u32 = 5;
+const CLEAR_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Sign-out: forget the login window's browser profile too (its Google/Apple and
+/// claude.ai cookies). Retries briefly; the error names the folder left behind.
+pub fn clear_profile(profile: &Path) -> Result<()> {
+    remove_dir_with_retry(profile, CLEAR_ATTEMPTS, CLEAR_RETRY_DELAY)
+}
+
+fn remove_dir_with_retry(dir: &Path, attempts: u32, delay: std::time::Duration) -> Result<()> {
+    let mut last = None;
+    for attempt in 0..attempts {
+        if attempt > 0 {
+            std::thread::sleep(delay);
+        }
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+    }
+    let err = last.map_or_else(|| anyhow::anyhow!("no attempts made"), anyhow::Error::from);
+    Err(err.context(format!("could not delete the sign-in profile at {}; delete it by hand", dir.display())))
 }
 
 #[cfg(test)]
@@ -129,5 +150,25 @@ mod tests {
         assert!(!is_sign_in_popup("http://accounts.google.com/"));
         assert!(!is_sign_in_popup("https://accounts.google.com.evil.example/"));
         assert!(!is_sign_in_popup("https://www.anthropic.com/legal/privacy"));
+    }
+
+    #[test]
+    fn removing_a_profile_deletes_it_and_tolerates_a_missing_one() {
+        let dir = std::env::temp_dir().join(format!("claude-meter-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Default")).unwrap();
+        std::fs::write(dir.join("Default").join("Cookies"), b"x").unwrap();
+        let no_delay = std::time::Duration::ZERO;
+        remove_dir_with_retry(&dir, 3, no_delay).unwrap();
+        assert!(!dir.exists());
+        remove_dir_with_retry(&dir, 3, no_delay).unwrap();
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_removed_is_reported() {
+        let file = std::env::temp_dir().join(format!("claude-meter-test-file-{}", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        let err = remove_dir_with_retry(&file, 2, std::time::Duration::ZERO).unwrap_err();
+        std::fs::remove_file(&file).unwrap();
+        assert!(format!("{err:#}").contains(&file.display().to_string()));
     }
 }

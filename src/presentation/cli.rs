@@ -78,10 +78,19 @@ pub fn run_once(
 }
 
 /// `claude-meter --logout`: forget the session and the sign-in window's browser profile.
-pub fn logout(sessions: &dyn SessionStore, webview_profile: &Path) {
+/// Returns the process exit code: 1 if the profile folder could not be deleted.
+pub fn logout(sessions: &dyn SessionStore, webview_profile: &Path) -> i32 {
     sessions.clear();
-    login_window::clear_profile(webview_profile);
-    println!("Signed out.");
+    match login_window::clear_profile(webview_profile) {
+        Ok(()) => {
+            println!("Signed out.");
+            0
+        }
+        Err(e) => {
+            eprintln!("Signed out, but {e:#}");
+            1
+        }
+    }
 }
 
 /// Show the sign-in window until claude.ai sets its session cookie (or the window is closed).
