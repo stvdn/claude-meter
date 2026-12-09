@@ -3,14 +3,21 @@
 //! Opens claude.ai's normal login page in a WebView2 window. The person signs in the way
 //! they always do; the app never sees the password. Once claude.ai sets its `sessionKey`
 //! cookie, the app reads it from the webview's cookie store and the window is closed.
+//! Cookies are read asynchronously: the event loop never waits on WebView2.
 //! The webview (and its ~50 MB of browser processes) only exists while this window is open.
 
+use std::cell::{Cell, RefCell};
 use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tao::dpi::LogicalSize;
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder, WindowId};
-use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
+use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2CookieList, ICoreWebView2_2};
+use webview2_com::{GetCookiesCompletedHandler, take_pwstr};
+use windows_core::{HSTRING, Interface, PCWSTR, PWSTR};
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 /// Identity providers claude.ai offers on its login page.
 const SIGN_IN_HOSTS: &[&str] = &["accounts.google.com", "appleid.apple.com"];
@@ -24,6 +31,9 @@ fn is_sign_in_popup(url: &str) -> bool {
 
 const LOGIN_URL: &str = "https://claude.ai/login";
 const COOKIE_URL: &str = "https://claude.ai";
+const SESSION_COOKIE: &str = "sessionKey";
+/// Ask again if WebView2 hasn't answered a cookie request in this long.
+const COOKIE_RETRY: Duration = Duration::from_secs(10);
 
 /// wry's default WebView2 flags, plus `UserAgentClientHint` so the webview stops sending
 /// `Sec-CH-UA: "Microsoft Edge WebView2"`. Google's sign-in refuses embedded browsers, and
@@ -53,6 +63,15 @@ pub struct LoginWindow {
     window: Window,
     /// A session already known to be expired; ignore it if the profile still holds it.
     reject: Option<String>,
+    cookies: Rc<CookieCheck>,
+}
+
+/// State shared with WebView2's cookie callback, which runs later on this same thread.
+#[derive(Default)]
+struct CookieCheck {
+    /// When the request in flight was made; `None` when none is.
+    asked_at: Cell<Option<Instant>>,
+    found: RefCell<Option<String>>,
 }
 
 impl LoginWindow {
@@ -87,22 +106,75 @@ impl LoginWindow {
         let webview = builder
             .build(&window)
             .context("starting WebView2 (is the WebView2 runtime installed?)")?;
-        Ok(Self { webview, _context: context, window, reject })
+        Ok(Self { webview, _context: context, window, reject, cookies: Rc::default() })
     }
 
     pub fn id(&self) -> WindowId {
         self.window.id()
     }
 
-    /// The session cookie once claude.ai has set it, else `None`.
+    /// The session cookie once claude.ai has set it, else `None`. Never blocks: each call
+    /// returns what the last cookie request found and, if none is in flight, starts one.
+    ///
+    /// wry's `cookies_for_url` waits for WebView2 in a nested message loop. While the
+    /// Google sign-in popup was open that wait could last forever, freezing the tray menu.
     pub fn session_key(&self) -> Option<String> {
-        let cookies = self.webview.cookies_for_url(COOKIE_URL).ok()?;
-        cookies
-            .iter()
-            .find(|c| c.name() == "sessionKey")
-            .map(|c| c.value().to_string())
-            .filter(|v| !v.is_empty() && self.reject.as_deref() != Some(v.as_str()))
+        if let Some(key) = self.cookies.found.borrow().clone() {
+            return Some(key);
+        }
+        let now = Instant::now();
+        if self.cookies.asked_at.get().is_some_and(|t| now.duration_since(t) < COOKIE_RETRY) {
+            return None;
+        }
+        self.cookies.asked_at.set(Some(now));
+        if let Err(e) = self.request_cookies() {
+            self.cookies.asked_at.set(None);
+            eprintln!("warning: reading the sign-in cookie: {e}");
+        }
+        None
     }
+
+    fn request_cookies(&self) -> windows_core::Result<()> {
+        let check = Rc::clone(&self.cookies);
+        let reject = self.reject.clone();
+        let handler = GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+            check.asked_at.set(None);
+            result?;
+            let key = match list {
+                Some(list) => find_cookie(&list, SESSION_COOKIE)?,
+                None => None,
+            };
+            if let Some(key) = key.filter(|k| !k.is_empty() && reject.as_deref() != Some(k.as_str())) {
+                *check.found.borrow_mut() = Some(key);
+            }
+            Ok(())
+        }));
+        let uri = HSTRING::from(COOKIE_URL);
+        let webview = self.webview.webview().cast::<ICoreWebView2_2>()?;
+        // SAFETY: COM calls on the thread that created the webview; `uri` outlives the
+        // call, and WebView2 holds its own reference to `handler`.
+        unsafe { webview.CookieManager()?.GetCookies(PCWSTR::from_raw(uri.as_ptr()), &handler) }
+    }
+}
+
+/// The value of the cookie called `name`, if the list has one.
+fn find_cookie(list: &ICoreWebView2CookieList, name: &str) -> windows_core::Result<Option<String>> {
+    // SAFETY: plain COM getters; `take_pwstr` frees each string WebView2 allocates.
+    unsafe {
+        let mut count = 0;
+        list.Count(&mut count)?;
+        for i in 0..count {
+            let cookie = list.GetValueAtIndex(i)?;
+            let mut cookie_name = PWSTR::null();
+            cookie.Name(&mut cookie_name)?;
+            if take_pwstr(cookie_name) == name {
+                let mut value = PWSTR::null();
+                cookie.Value(&mut value)?;
+                return Ok(Some(take_pwstr(value)));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// How often, and how far apart, to try deleting the profile. WebView2's browser
