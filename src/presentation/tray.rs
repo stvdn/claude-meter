@@ -86,11 +86,15 @@ impl Ui {
     }
 
     fn tooltip(&self) -> String {
+        // The status line (why numbers may be old) must survive the 127-character cap,
+        // so the usage lines get what it leaves.
+        let status = self.status_line();
+        let budget = 127usize.saturating_sub(status.as_ref().map_or(0, |s| s.chars().count() + 1));
         let mut t = match self.state.usage() {
-            Some(u) if self.state.signed_in() => format::tooltip(u, chrono::Utc::now(), &chrono::Local),
+            Some(u) if self.state.signed_in() => format::tooltip_within(u, chrono::Utc::now(), &chrono::Local, budget),
             _ => String::new(),
         };
-        if let Some(s) = self.status_line() {
+        if let Some(s) = status {
             if !t.is_empty() {
                 t.push('\n');
             }
@@ -128,15 +132,22 @@ impl Ui {
         let now = chrono::Utc::now();
         let signed_in = self.state.signed_in();
         if let (Some(u), true) = (self.state.usage(), signed_in) {
+            let tz = &chrono::Local;
             if let Some(w) = &u.session {
-                let _ = menu.append(&info(&format::window_line("Session", w, now, &chrono::Local, false)));
+                let _ = menu.append(&info(&format::window_line("Session", w, now, tz)));
+                if let Some(line) = format::pace_line(format::session_timing(u, now), now, tz) {
+                    let _ = menu.append(&info(&line));
+                }
             }
             if let Some(w) = &u.weekly {
-                let _ = menu.append(&info(&format::window_line("Week", w, now, &chrono::Local, true)));
+                let _ = menu.append(&info(&format::window_line("Week", w, now, tz)));
+                if let Some(line) = format::pace_line(format::week_timing(u, now), now, tz) {
+                    let _ = menu.append(&info(&line));
+                }
             }
             for l in &u.others {
                 let label = format::limit_label(&l.kind);
-                let _ = menu.append(&info(&format::window_line(&label, &l.window, now, &chrono::Local, true)));
+                let _ = menu.append(&info(&format::window_line(&label, &l.window, now, tz)));
             }
             if let Some(line) = format::breakdown_line(&u.breakdown) {
                 let _ = menu.append(&info(&line));
