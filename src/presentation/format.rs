@@ -65,6 +65,14 @@ where
     t.with_timezone(tz).format("%-I:%M %p").to_string()
 }
 
+/// Weekday and date in `tz`: `"Mon Nov 30"`.
+pub fn date<Tz: TimeZone>(t: DateTime<Utc>, tz: &Tz) -> String
+where
+    Tz::Offset: Display,
+{
+    t.with_timezone(tz).format("%a %b %-d").to_string()
+}
+
 /// A moment as a person would say it: `"4:30 PM"` within the day, `"Mon 9:00 AM"` further out.
 pub fn when<Tz: TimeZone>(t: DateTime<Utc>, now: DateTime<Utc>, tz: &Tz) -> String
 where

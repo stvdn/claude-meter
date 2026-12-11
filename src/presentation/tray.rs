@@ -7,6 +7,7 @@
 //! window is open.
 
 use super::badge::{self, Badge};
+use super::flyout::{self, Flyout};
 use super::format;
 use super::login_window::{self, LoginWindow};
 use super::render::{self, BadgeRow, IconState};
@@ -19,9 +20,10 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 use tao::dpi::PhysicalPosition;
 use tao::event::{ElementState, Event, MouseButton, WindowEvent};
+use tao::keyboard::Key;
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget};
 use tray_icon::menu::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, MouseButton as TrayButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{Icon, MouseButton as TrayButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const USAGE_URL: &str = "https://claude.ai/settings/usage";
 const ICON_SIZE: u32 = 32;
@@ -68,6 +70,12 @@ struct Ui {
     menu: Menu,
     login: Option<LoginWindow>,
     badge: Option<Badge>,
+    flyout: Option<Flyout>,
+    /// When the flyout last closed. A click on the tray icon takes focus from the flyout
+    /// before the click arrives, so this tells "close it" from "open it".
+    flyout_closed: Option<Instant>,
+    /// When the numbers last arrived.
+    updated_at: Option<chrono::DateTime<chrono::Local>>,
     webview_profile: PathBuf,
 }
 
@@ -145,6 +153,47 @@ impl Ui {
         c
     }
 
+    fn flyout_content(&self) -> flyout::Content {
+        let mut c = match (self.state.usage(), self.state.signed_in()) {
+            (Some(u), true) => flyout::Content::from_usage(u, chrono::Utc::now(), &chrono::Local),
+            _ => flyout::Content::default(),
+        };
+        c.stale = self.state.stale();
+        c.status = self.status_line();
+        c.updated = match self.updated_at {
+            Some(t) => format!("Updated {}", t.format("%-I:%M %p")),
+            None => "Not updated yet".to_string(),
+        };
+        c
+    }
+
+    /// Open the flyout over the tray icon, or close it if it's open.
+    fn toggle_flyout<T: 'static>(&mut self, target: &EventLoopWindowTarget<T>, anchor: flyout::Anchor) {
+        if self.flyout.take().is_some() || self.flyout_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+            self.flyout_closed = None;
+            return;
+        }
+        match Flyout::open(target, anchor, self.flyout_content()) {
+            Ok(f) => self.flyout = Some(f),
+            Err(e) => eprintln!("flyout: {e:#}"),
+        }
+    }
+
+    fn close_flyout(&mut self) {
+        if self.flyout.take().is_some() {
+            self.flyout_closed = Some(Instant::now());
+        }
+    }
+
+    fn sync_flyout(&mut self) {
+        if self.flyout.is_some() {
+            let content = self.flyout_content();
+            if let Some(f) = &mut self.flyout {
+                f.update(content);
+            }
+        }
+    }
+
     fn build_menu(&self) -> Menu {
         let menu = Menu::new();
         let info = |text: &str| MenuItem::new(text, false, None);
@@ -207,12 +256,19 @@ impl Ui {
         let _ = self.tray.set_tooltip(Some(self.tooltip()));
         self.rebuild_menu();
         self.sync_badge(target);
+        self.sync_flyout();
     }
 
     /// Redraw what shows a countdown; the numbers themselves only change on a poll.
     fn tick<T: 'static>(&mut self, target: &EventLoopWindowTarget<T>) {
+        // Windows may refuse the flyout focus (another app holds the foreground), and then
+        // no focus-lost event ever closes it: don't leave it stranded on top.
+        if self.flyout.as_ref().is_some_and(|f| !f.is_focused()) {
+            self.close_flyout();
+        }
         let _ = self.tray.set_tooltip(Some(self.tooltip()));
         self.sync_badge(target);
+        self.sync_flyout();
     }
 
     fn sync_badge<T: 'static>(&mut self, target: &EventLoopWindowTarget<T>) {
@@ -292,7 +348,11 @@ impl Ui {
     }
 
     fn on_update<T: 'static>(&mut self, update: Update, target: &EventLoopWindowTarget<T>) {
+        let usage = matches!(update, Update::Usage(_));
         if self.state.apply(update) {
+            if usage {
+                self.updated_at = Some(chrono::Local::now());
+            }
             self.refresh(target);
         }
     }
@@ -345,7 +405,7 @@ pub fn run(deps: Deps) {
     let tray = TrayIconBuilder::new()
         .with_tooltip("claude-meter")
         .with_menu(Box::new(menu.clone()))
-        .with_menu_on_left_click(true)
+        .with_menu_on_left_click(false)
         .with_icon(Icon::from_rgba(render::tray_icon(IconState::Loading, ICON_SIZE), ICON_SIZE, ICON_SIZE).expect("icon"))
         .build()
         .expect("creating the tray icon");
@@ -359,6 +419,9 @@ pub fn run(deps: Deps) {
         menu,
         login: None,
         badge: None,
+        flyout: None,
+        flyout_closed: None,
+        updated_at: None,
         webview_profile: deps.webview_profile,
     };
     let mut first_run_login = session.is_none();
@@ -377,7 +440,17 @@ pub fn run(deps: Deps) {
             }
             Event::UserEvent(UserEvent::Menu(e)) => ui.on_menu(e, target, flow),
             Event::UserEvent(UserEvent::Update(u)) => ui.on_update(u, target),
+            Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
+                button: TrayButton::Left,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            })) => {
+                let anchor = (rect.position.x as i32, rect.position.y as i32, rect.size.width as i32, rect.size.height as i32);
+                ui.toggle_flyout(target, anchor);
+            }
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::DoubleClick { button: TrayButton::Left, .. })) => {
+                ui.close_flyout();
                 open_url(USAGE_URL)
             }
             // Rebuild on hover so countdowns in the menu are current when it opens.
@@ -386,7 +459,27 @@ pub fn run(deps: Deps) {
             Event::WindowEvent { window_id, event, .. } => {
                 let is_login = ui.login.as_ref().is_some_and(|w| w.id() == window_id);
                 let is_badge = ui.badge.as_ref().is_some_and(|b| b.id() == window_id);
+                let is_flyout = ui.flyout.as_ref().is_some_and(|f| f.id() == window_id);
                 match event {
+                    WindowEvent::Focused(false) if is_flyout => ui.close_flyout(),
+                    WindowEvent::KeyboardInput { event, .. } if is_flyout && event.logical_key == Key::Escape => {
+                        ui.close_flyout()
+                    }
+                    WindowEvent::CursorMoved { position, .. } if is_flyout => {
+                        if let Some(f) = &mut ui.flyout {
+                            f.set_cursor(position.x, position.y);
+                        }
+                    }
+                    WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if is_flyout => {
+                        if ui.flyout.as_ref().is_some_and(Flyout::cursor_on_refresh) {
+                            let _ = ui.poller.send(Command::Refresh);
+                        }
+                    }
+                    WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) if is_flyout => {
+                        if let Some(f) = &mut ui.flyout {
+                            f.redraw();
+                        }
+                    }
                     WindowEvent::CloseRequested if is_login => {
                         ui.login = None;
                         ui.refresh(target);
@@ -422,6 +515,9 @@ pub fn run(deps: Deps) {
             Event::RedrawRequested(window_id) => {
                 if let Some(b) = ui.badge.as_mut().filter(|b| b.id() == window_id) {
                     b.redraw();
+                }
+                if let Some(f) = ui.flyout.as_mut().filter(|f| f.id() == window_id) {
+                    f.redraw();
                 }
             }
             _ => {}
