@@ -204,6 +204,26 @@ where
     }
 }
 
+/// A badge row's countdown and the line under its bar, and whether that line is a warning:
+/// `("2h 14m left", "Hits limit ~3:52 PM · resets 4:30 PM", true)`.
+pub fn badge_texts<Tz: TimeZone>(w: &Window, timing: Option<Timing>, now: DateTime<Utc>, tz: &Tz) -> (String, String, bool)
+where
+    Tz::Offset: Display,
+{
+    let Some(t) = w.resets_at.filter(|t| *t > now) else {
+        let left = if w.resets_at.is_some() { "Resetting" } else { "Not started" };
+        return (left.to_string(), "Starts when you next use Claude".to_string(), false);
+    };
+    let left = format!("{} left", countdown(now, t));
+    match timing.map(|t| t.pace) {
+        Some(Pace::Limited) => (left, format!("Limit reached · back at {}", when(t, now, tz)), true),
+        Some(Pace::Ahead { runs_out }) => {
+            (left, format!("Hits limit ~{} · resets {}", when(runs_out, now, tz), when(t, now, tz)), true)
+        }
+        _ => (left, format!("Resets {}", when(t, now, tz)), false),
+    }
+}
+
 /// `"This week: Claude Code 88% · Cowork 12%"`, or `None` when there's nothing to show.
 pub fn breakdown_line(shares: &[Share]) -> Option<String> {
     if shares.is_empty() {
@@ -257,6 +277,19 @@ mod tests {
         let calm = session.timing(now, SESSION_LENGTH);
         assert_eq!(pace_line(calm, now, &utc), None);
         assert_eq!(pace_note(&session, calm, now, &utc), "At this rate you finish the window around 76%.");
+    }
+
+    #[test]
+    fn badge_lines() {
+        let now = t("2026-11-23T10:00:00Z");
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let hot = Window { percent: 72.0, resets_at: Some(t("2026-11-23T13:00:00Z")), severity: None };
+        let texts = badge_texts(&hot, hot.timing(now, SESSION_LENGTH), now, &utc);
+        assert_eq!(texts, ("3h 0m left".into(), "Hits limit ~10:46 AM · resets 1:00 PM".into(), true));
+        let week = Window { percent: 18.0, resets_at: Some(t("2026-11-30T09:00:00Z")), severity: None };
+        let texts = badge_texts(&week, week.timing(now, WEEK_LENGTH), now, &utc);
+        assert_eq!(texts, ("6d 23h left".into(), "Resets Mon 9:00 AM".into(), false));
+        assert_eq!(badge_texts(&Window::default(), None, now, &utc).0, "Not started");
     }
 
     #[test]

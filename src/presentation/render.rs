@@ -7,7 +7,7 @@ use super::format::percent_label;
 use crate::domain::{Level, Usage};
 use ab_glyph::{Font, FontVec, PxScale, ScaleFont, point};
 use std::sync::OnceLock;
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
+use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform};
 
 /// What the tray icon should say right now.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,6 +31,7 @@ impl IconState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 pub fn level_color(level: Level) -> Rgb {
@@ -41,12 +42,25 @@ pub fn level_color(level: Level) -> Rgb {
     }
 }
 
+/// Level colors bright enough to read on the dark badge and flyout.
+pub(super) fn level_accent(level: Level) -> Rgb {
+    match level {
+        Level::Ok => Rgb(0x4a, 0xde, 0x80),
+        Level::Warn => Rgb(0xfb, 0xbf, 0x24),
+        Level::Critical => Rgb(0xf8, 0x71, 0x71),
+    }
+}
+
 const GRAY: Rgb = Rgb(0x6b, 0x6b, 0x6b);
 const WHITE: Rgb = Rgb(0xff, 0xff, 0xff);
-const BADGE_BG: Rgb = Rgb(0x1f, 0x1e, 0x1d);
-const BADGE_TEXT: Rgb = Rgb(0xf2, 0xf0, 0xeb);
-const BADGE_MUTED: Rgb = Rgb(0x9a, 0x97, 0x90);
-const TRACK: Rgb = Rgb(0x3a, 0x38, 0x35);
+pub(super) const SURFACE: Rgb = Rgb(0x1b, 0x1b, 0x1f);
+pub(super) const TEXT: Rgb = Rgb(0xf4, 0xf4, 0xf5);
+pub(super) const MUTED: Rgb = Rgb(0xa1, 0xa1, 0xaa);
+pub(super) const STALE: Rgb = Rgb(0x8a, 0x8a, 0x93);
+/// The empty part of a bar, and the part of it that stands for time already passed.
+pub(super) const TRACK: Rgb = Rgb(0x34, 0x34, 0x3b);
+pub(super) const PASSED: Rgb = Rgb(0x68, 0x68, 0x72);
+pub(super) const NOW: Rgb = Rgb(0xfa, 0xfa, 0xfa);
 
 fn font() -> Option<&'static FontVec> {
     static FONT: OnceLock<Option<FontVec>> = OnceLock::new();
@@ -59,14 +73,14 @@ fn font() -> Option<&'static FontVec> {
     .as_ref()
 }
 
-fn paint(c: &Rgb, alpha: u8) -> Paint<'static> {
+pub(super) fn paint(c: &Rgb, alpha: u8) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color(Color::from_rgba8(c.0, c.1, c.2, alpha));
     p.anti_alias = true;
     p
 }
 
-fn rounded_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: &Rgb, alpha: u8) {
+pub(super) fn rounded_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: &Rgb, alpha: u8) {
     if w <= 0.0 || h <= 0.0 {
         return;
     }
@@ -87,14 +101,14 @@ fn rounded_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: 
     }
 }
 
-fn rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: &Rgb, alpha: u8) {
+pub(super) fn rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, color: &Rgb, alpha: u8) {
     if let Some(r) = Rect::from_xywh(x, y, w, h) {
         pm.fill_rect(r, &paint(color, alpha), Transform::identity(), None);
     }
 }
 
 /// Width in pixels of `text` at `size` px.
-fn text_width(text: &str, size: f32) -> f32 {
+pub(super) fn text_width(text: &str, size: f32) -> f32 {
     let Some(f) = font() else { return 0.0 };
     let sf = f.as_scaled(PxScale::from(size));
     let mut w = 0.0;
@@ -111,7 +125,7 @@ fn text_width(text: &str, size: f32) -> f32 {
 }
 
 /// Draw `text` with its baseline-box top-left at (x, y): y is the top of the ascent.
-fn draw_text(pm: &mut Pixmap, text: &str, x: f32, y: f32, size: f32, color: &Rgb) {
+pub(super) fn draw_text(pm: &mut Pixmap, text: &str, x: f32, y: f32, size: f32, color: &Rgb) {
     let Some(f) = font() else { return };
     let sf = f.as_scaled(PxScale::from(size));
     let (w, h) = (pm.width() as i32, pm.height() as i32);
@@ -146,7 +160,7 @@ fn draw_text(pm: &mut Pixmap, text: &str, x: f32, y: f32, size: f32, color: &Rgb
 }
 
 /// Size that makes `text` fit in `max_w`, starting from `size`.
-fn fit(text: &str, size: f32, max_w: f32) -> f32 {
+pub(super) fn fit(text: &str, size: f32, max_w: f32) -> f32 {
     let w = text_width(text, size);
     if w > max_w && w > 0.0 { size * max_w / w } else { size }
 }
@@ -199,53 +213,110 @@ fn number(percent: f32) -> String {
     format!("{}", percent.clamp(0.0, 999.0).round() as i64)
 }
 
-/// One row of the badge.
-pub struct BadgeRow<'a> {
-    pub label: &'a str,
+/// One row of the badge: a limit, its countdown and how it's going.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BadgeRow {
+    pub label: String,
     pub percent: f32,
     pub level: Level,
+    /// Share of the window passed, 0..=1, when it has started.
+    pub elapsed: Option<f32>,
+    /// Right of the label: `"2h 14m left"`.
+    pub left: String,
+    /// Under the bar: `"Resets Mon 9:00 AM"` or a pace warning.
+    pub sub: String,
+    /// Color `sub` like the level: it's a warning.
+    pub alert: bool,
 }
+
+const ROW_H: f64 = 48.0;
 
 /// Badge layout in logical pixels for `rows` (normal) or one line (compact).
 pub fn badge_size(compact: bool, rows: usize) -> (f64, f64) {
-    if compact { (112.0, 26.0) } else { (176.0, 12.0 + 20.0 * rows.max(1) as f64) }
+    if compact { (196.0, 30.0) } else { (248.0, 10.0 + ROW_H * rows.max(1) as f64) }
+}
+
+/// A usage bar: the track, the share of time passed in a lighter gray with a tick at
+/// "now", and the usage as a thinner colored bar on top.
+/// `bounds` is x, y, width, height.
+pub(super) fn usage_bar(pm: &mut Pixmap, bounds: (f32, f32, f32, f32), percent: f32, elapsed: Option<f32>, color: &Rgb) {
+    let (x, y, w, h) = bounds;
+    rounded_rect(pm, x, y, w, h, h / 2.0, &TRACK, 255);
+    if let Some(e) = elapsed {
+        let ew = w * e.clamp(0.0, 1.0);
+        rounded_rect(pm, x, y, ew.max(h), h, h / 2.0, &PASSED, 255);
+    }
+    let inset = (h * 0.3).round();
+    let fill = w * (percent.clamp(0.0, 100.0) / 100.0);
+    if fill > 0.0 {
+        rounded_rect(pm, x, y + inset, fill.max(h - 2.0 * inset), h - 2.0 * inset, (h - 2.0 * inset) / 2.0, color, 255);
+    }
+    if let Some(e) = elapsed {
+        let tick = (h * 0.2).max(1.5);
+        rect(pm, x + (w * e.clamp(0.0, 1.0) - tick / 2.0).clamp(0.0, w - tick), y, tick, h, &NOW, 255);
+    }
+}
+
+/// A small clock face, for the compact badge.
+fn clock_icon(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, color: &Rgb) {
+    let stroke = Stroke { width: (r * 0.24).max(1.2), line_cap: LineCap::Round, ..Stroke::default() };
+    let mut pb = PathBuilder::new();
+    pb.push_circle(cx, cy, r);
+    pb.move_to(cx, cy - r * 0.55);
+    pb.line_to(cx, cy);
+    pb.line_to(cx + r * 0.4, cy + r * 0.28);
+    if let Some(path) = pb.finish() {
+        pm.stroke_path(&path, &paint(color, 255), &stroke, Transform::identity(), None);
+    }
+}
+
+/// What the badge draws.
+pub struct BadgeView<'a> {
+    pub rows: &'a [BadgeRow],
+    /// The compact badge's one line.
+    pub compact_line: &'a str,
+    pub compact: bool,
+    pub stale: bool,
+    /// Shown instead of numbers (signed out, loading).
+    pub note: Option<&'a str>,
 }
 
 /// Draw the badge into 0x00RRGGBB pixels (softbuffer's format) at `scale`.
-pub fn badge(width: u32, height: u32, scale: f32, rows: &[BadgeRow], compact: bool, stale: bool, note: Option<&str>) -> Vec<u32> {
+pub fn badge(width: u32, height: u32, scale: f32, v: &BadgeView) -> Vec<u32> {
     let mut pm = Pixmap::new(width.max(1), height.max(1)).expect("non-zero");
     let (w, h) = (width as f32, height as f32);
-    pm.fill(Color::from_rgba8(BADGE_BG.0, BADGE_BG.1, BADGE_BG.2, 255));
+    pm.fill(Color::from_rgba8(SURFACE.0, SURFACE.1, SURFACE.2, 255));
     let u = |v: f32| v * scale;
+    let accent = |level| if v.stale { STALE } else { level_accent(level) };
 
-    if let Some(text) = note.filter(|_| rows.is_empty()) {
+    if let Some(text) = v.note.filter(|_| v.rows.is_empty()) {
         let size = fit(text, u(12.0), w - u(16.0));
-        draw_text(&mut pm, text, u(8.0), (h - size * 1.2) / 2.0, size, &BADGE_MUTED);
-    } else if compact {
-        let text: Vec<String> = rows.iter().map(|r| format!("{} {}", &r.label[..1], percent_label(r.percent))).collect();
-        let text = text.join("  ");
-        let size = fit(&text, u(13.0), w - u(22.0));
-        let dot = rows.iter().map(|r| r.level).max().unwrap_or(Level::Ok);
-        let color = if stale { GRAY } else { level_color(dot) };
-        rounded_rect(&mut pm, u(8.0), h / 2.0 - u(4.0), u(8.0), u(8.0), u(4.0), &color, 255);
-        draw_text(&mut pm, &text, u(22.0), (h - size * 1.25) / 2.0, size, &BADGE_TEXT);
+        draw_text(&mut pm, text, u(10.0), (h - size * 1.2) / 2.0, size, &MUTED);
+    } else if v.compact {
+        let worst = v.rows.iter().map(|r| r.level).max().unwrap_or(Level::Ok);
+        clock_icon(&mut pm, u(16.0), h / 2.0, u(6.5), &accent(worst));
+        let size = fit(v.compact_line, u(13.0), w - u(36.0));
+        draw_text(&mut pm, v.compact_line, u(30.0), (h - size * 1.25) / 2.0, size, &TEXT);
     } else {
-        for (i, r) in rows.iter().enumerate() {
-            let y = u(7.0 + 20.0 * i as f32);
-            let label_size = u(12.0);
-            draw_text(&mut pm, r.label, u(10.0), y + u(1.0), label_size, &BADGE_MUTED);
+        for (i, r) in v.rows.iter().enumerate() {
+            let y = u(10.0 + ROW_H as f32 * i as f32);
+            let color = accent(r.level);
+            let size = u(12.5);
+            draw_text(&mut pm, &r.label, u(12.0), y, size, &TEXT);
             let pct = percent_label(r.percent);
-            let pct_w = text_width(&pct, label_size);
-            draw_text(&mut pm, &pct, w - u(10.0) - pct_w, y + u(1.0), label_size, &BADGE_TEXT);
-            let (bx, bw, bh) = (u(62.0), w - u(62.0) - u(48.0), u(6.0));
-            let by = y + u(8.0);
-            let color = if stale { GRAY } else { level_color(r.level) };
-            rounded_rect(&mut pm, bx, by, bw, bh, bh / 2.0, &TRACK, 255);
-            let fill = bw * (r.percent.clamp(0.0, 100.0) / 100.0);
-            rounded_rect(&mut pm, bx, by, fill.max(bh), bh, bh / 2.0, &color, 255);
+            draw_text(&mut pm, &pct, u(12.0) + text_width(&r.label, size) + u(6.0), y, size, &color);
+            let left_size = fit(&r.left, size, w * 0.5);
+            draw_text(&mut pm, &r.left, w - u(12.0) - text_width(&r.left, left_size), y, left_size, &TEXT);
+            usage_bar(&mut pm, (u(12.0), y + u(19.0), w - u(24.0), u(9.0)), r.percent, r.elapsed, &color);
+            let sub_size = fit(&r.sub, u(11.0), w - u(24.0));
+            draw_text(&mut pm, &r.sub, u(12.0), y + u(31.0), sub_size, if r.alert { &color } else { &MUTED });
         }
     }
+    to_xrgb(&pm)
+}
 
+/// softbuffer's 0x00RRGGBB pixels.
+pub(super) fn to_xrgb(pm: &Pixmap) -> Vec<u32> {
     pm.pixels()
         .iter()
         .map(|p| {
@@ -284,10 +355,35 @@ mod tests {
 
     #[test]
     fn badge_fills_the_buffer() {
-        let rows = [BadgeRow { label: "Session", percent: 42.0, level: Level::Ok }];
-        let (w, h) = (176, 32);
-        assert_eq!(badge(w, h, 1.0, &rows, false, false, None).len(), (w * h) as usize);
-        assert_eq!(badge(w, h, 1.0, &[], true, false, Some("Signed out")).len(), (w * h) as usize);
+        let rows = [BadgeRow {
+            label: "Session".into(),
+            percent: 42.0,
+            level: Level::Ok,
+            elapsed: Some(0.5),
+            left: "2h 14m left".into(),
+            sub: "Resets 4:30 PM".into(),
+            alert: false,
+        }];
+        let (w, h) = (248, 58);
+        let view = |compact, note| BadgeView { rows: &rows, compact_line: "2h 14m | 42%", compact, stale: false, note };
+        assert_eq!(badge(w, h, 1.0, &view(false, None)).len(), (w * h) as usize);
+        assert_eq!(badge(w, h, 1.0, &view(true, None)).len(), (w * h) as usize);
+        let signed_out = BadgeView { rows: &[], compact_line: "", compact: false, stale: false, note: Some("Signed out") };
+        assert_eq!(badge(w, h, 1.0, &signed_out).len(), (w * h) as usize);
+    }
+
+    #[test]
+    fn usage_bar_shows_time_passed_behind_the_usage() {
+        let mut pm = Pixmap::new(100, 10).unwrap();
+        usage_bar(&mut pm, (0.0, 0.0, 100.0, 10.0), 20.0, Some(0.5), &level_accent(Level::Ok));
+        let px = |x: u32, y: u32| {
+            let c = pm.pixel(x, y).unwrap().demultiply();
+            Rgb(c.red(), c.green(), c.blue())
+        };
+        assert_eq!(px(10, 5), level_accent(Level::Ok)); // usage, mid-height
+        assert_eq!(px(35, 5), PASSED); // time passed, past the usage
+        assert_eq!(px(50, 5), NOW); // the "now" tick
+        assert_eq!(px(80, 5), TRACK); // time still to come
     }
 
     #[test]

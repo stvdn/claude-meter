@@ -9,10 +9,11 @@
 use super::badge::{self, Badge};
 use super::format;
 use super::login_window::{self, LoginWindow};
-use super::render::{self, IconState};
+use super::render::{self, BadgeRow, IconState};
 use crate::application::poller::{Command, Poller, Update};
 use crate::application::ports::{Autostart, FetchError, SessionStore, SettingsStore, UsageSource};
 use crate::application::state::{AppState, Status};
+use crate::domain::{SESSION_LENGTH, WEEK_LENGTH, Window, window_length};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
@@ -24,6 +25,8 @@ use tray_icon::{Icon, MouseButton as TrayButton, TrayIcon, TrayIconBuilder, Tray
 
 const USAGE_URL: &str = "https://claude.ai/settings/usage";
 const ICON_SIZE: u32 = 32;
+/// How often countdowns are redrawn between polls (they show minutes).
+const CLOCK_TICK: Duration = Duration::from_secs(30);
 
 /// The adapters the tray app runs on, chosen by `main`.
 pub struct Deps {
@@ -59,6 +62,8 @@ struct Ui {
     poller: Sender<Command>,
     /// When to write the badge position after a drag (debounced).
     save_due: Option<Instant>,
+    /// When to redraw the countdowns next.
+    next_tick: Instant,
     tray: TrayIcon,
     menu: Menu,
     login: Option<LoginWindow>,
@@ -109,17 +114,31 @@ impl Ui {
         match (self.state.status(), self.state.usage()) {
             (Status::SignedOut, _) => c.note = Some("Signed out".into()),
             (_, Some(u)) => {
-                let mut push = |label: &str, w: &crate::domain::Window| c.rows.push((label.to_string(), w.percent, w.level()));
+                let (now, tz) = (chrono::Utc::now(), &chrono::Local);
+                let mut push = |label: &str, w: &Window, length: Option<chrono::TimeDelta>| {
+                    let timing = length.and_then(|l| w.timing(now, l));
+                    let (left, sub, alert) = format::badge_texts(w, timing, now, tz);
+                    c.rows.push(BadgeRow {
+                        label: label.to_string(),
+                        percent: w.percent,
+                        level: w.level(),
+                        elapsed: timing.map(|t| t.elapsed),
+                        left,
+                        sub,
+                        alert,
+                    });
+                };
                 if let Some(w) = &u.session {
-                    push("Session", w);
+                    push("Session", w, Some(SESSION_LENGTH));
                 }
                 if let Some(w) = &u.weekly {
-                    push("Week", w);
+                    push("Week", w, Some(WEEK_LENGTH));
                 }
                 for l in &u.others {
                     let label = format::limit_label(&l.kind);
-                    push(label.strip_prefix("Week · ").unwrap_or(&label), &l.window);
+                    push(label.strip_prefix("Week · ").unwrap_or(&label), &l.window, window_length(&l.kind));
                 }
+                c.compact_line = format::compact_line(u, now, tz);
             }
             (_, None) => c.note = Some("Loading…".into()),
         }
@@ -187,6 +206,12 @@ impl Ui {
         }
         let _ = self.tray.set_tooltip(Some(self.tooltip()));
         self.rebuild_menu();
+        self.sync_badge(target);
+    }
+
+    /// Redraw what shows a countdown; the numbers themselves only change on a poll.
+    fn tick<T: 'static>(&mut self, target: &EventLoopWindowTarget<T>) {
+        let _ = self.tray.set_tooltip(Some(self.tooltip()));
         self.sync_badge(target);
     }
 
@@ -329,6 +354,7 @@ pub fn run(deps: Deps) {
         state,
         poller: tx,
         save_due: None,
+        next_tick: Instant::now() + CLOCK_TICK,
         tray,
         menu,
         login: None,
@@ -404,17 +430,20 @@ pub fn run(deps: Deps) {
         if ui.login.is_some() {
             ui.poll_login(target);
         }
-        // Wake only for the sign-in check or a pending settings save; otherwise sleep.
+        // Wake only for the sign-in check, a pending settings save or the countdown tick.
         let now = Instant::now();
+        if ui.next_tick <= now {
+            ui.tick(target);
+            ui.next_tick = now + CLOCK_TICK;
+        }
         let quitting = *flow == ControlFlow::Exit;
         if (quitting || ui.save_due.is_some_and(|d| d <= now)) && ui.save_due.take().is_some() {
             ui.state.save_settings();
         }
         if *flow != ControlFlow::Exit {
             let next_login = ui.login.as_ref().map(|_| now + Duration::from_secs(1));
-            if let Some(t) = [next_login, ui.save_due].into_iter().flatten().min() {
-                *flow = ControlFlow::WaitUntil(t);
-            }
+            let wake = [next_login, ui.save_due, Some(ui.next_tick)].into_iter().flatten().min();
+            *flow = ControlFlow::WaitUntil(wake.unwrap_or(ui.next_tick));
         }
     });
 }
