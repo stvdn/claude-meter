@@ -231,9 +231,24 @@ pub struct BadgeRow {
 
 const ROW_H: f64 = 48.0;
 
-/// Badge layout in logical pixels for `rows` (normal) or one line (compact).
-pub fn badge_size(compact: bool, rows: usize) -> (f64, f64) {
-    if compact { (196.0, 30.0) } else { (248.0, 10.0 + ROW_H * rows.max(1) as f64) }
+/// Space left and right of the compact badge's content, in logical pixels.
+const COMPACT_PAD: f32 = 10.0;
+/// Where the compact badge's text starts, after the clock icon.
+const COMPACT_TEXT_X: f32 = 30.0;
+const COMPACT_TEXT: f32 = 13.0;
+const NOTE_TEXT: f32 = 12.0;
+
+/// Badge size in logical pixels: a fixed width with a row per limit or, when compact,
+/// one line exactly as wide as what it says.
+pub fn badge_size(v: &BadgeView) -> (f64, f64) {
+    if !v.compact {
+        return (248.0, 10.0 + ROW_H * v.rows.len().max(1) as f64);
+    }
+    let text_end = match v.note.filter(|_| v.rows.is_empty()) {
+        Some(note) => COMPACT_PAD + text_width(note, NOTE_TEXT),
+        None => COMPACT_TEXT_X + text_width(v.compact_line, COMPACT_TEXT),
+    };
+    ((text_end + COMPACT_PAD).ceil() as f64, 30.0)
 }
 
 /// A usage bar: the track, the share of time passed in a lighter gray with a tick at
@@ -290,13 +305,13 @@ pub fn badge(width: u32, height: u32, scale: f32, v: &BadgeView) -> Vec<u32> {
     let accent = |level| if v.stale { STALE } else { level_accent(level) };
 
     if let Some(text) = v.note.filter(|_| v.rows.is_empty()) {
-        let size = fit(text, u(12.0), w - u(16.0));
-        draw_text(&mut pm, text, u(10.0), (h - size * 1.2) / 2.0, size, &MUTED);
+        let size = fit(text, u(NOTE_TEXT), w - u(COMPACT_PAD * 2.0 - 1.0));
+        draw_text(&mut pm, text, u(COMPACT_PAD), (h - size * 1.2) / 2.0, size, &MUTED);
     } else if v.compact {
         let worst = v.rows.iter().map(|r| r.level).max().unwrap_or(Level::Ok);
         clock_icon(&mut pm, u(16.0), h / 2.0, u(6.5), &accent(worst));
-        let size = fit(v.compact_line, u(13.0), w - u(36.0));
-        draw_text(&mut pm, v.compact_line, u(30.0), (h - size * 1.25) / 2.0, size, &TEXT);
+        let size = fit(v.compact_line, u(COMPACT_TEXT), w - u(COMPACT_TEXT_X + COMPACT_PAD - 1.0));
+        draw_text(&mut pm, v.compact_line, u(COMPACT_TEXT_X), (h - size * 1.25) / 2.0, size, &TEXT);
     } else {
         for (i, r) in v.rows.iter().enumerate() {
             let y = u(10.0 + ROW_H as f32 * i as f32);
@@ -370,6 +385,18 @@ mod tests {
         assert_eq!(badge(w, h, 1.0, &view(true, None)).len(), (w * h) as usize);
         let signed_out = BadgeView { rows: &[], compact_line: "", compact: false, stale: false, note: Some("Signed out") };
         assert_eq!(badge(w, h, 1.0, &signed_out).len(), (w * h) as usize);
+    }
+
+    #[test]
+    fn compact_badge_is_as_wide_as_its_text() {
+        let view = |line, note| BadgeView { rows: &[], compact_line: line, compact: true, stale: false, note };
+        let padding = |v: &BadgeView, start: f32, text: &str, size: f32| badge_size(v).0 as f32 - start - text_width(text, size);
+        for line in ["38m  |  8%", "2h 18m  |  8%  wk 53%", "Back at 12:14 PM  2h 14m"] {
+            let right = padding(&view(line, None), COMPACT_TEXT_X, line, COMPACT_TEXT);
+            assert!((COMPACT_PAD..COMPACT_PAD + 1.01).contains(&right), "{line}: {right}");
+        }
+        let right = padding(&view("", Some("Signed out")), COMPACT_PAD, "Signed out", NOTE_TEXT);
+        assert!((COMPACT_PAD..COMPACT_PAD + 1.01).contains(&right));
     }
 
     #[test]

@@ -21,12 +21,29 @@ pub struct Content {
     pub note: Option<String>,
 }
 
+impl Content {
+    fn view(&self, compact: bool) -> BadgeView<'_> {
+        BadgeView {
+            rows: &self.rows,
+            compact_line: &self.compact_line,
+            compact,
+            stale: self.stale,
+            note: self.note.as_deref(),
+        }
+    }
+}
+
 pub struct Badge {
     // Drop order: the surface before its window.
     surface: Surface<Rc<Window>, Rc<Window>>,
     window: Rc<Window>,
     compact: bool,
     content: Content,
+    /// Where the person put it; `None` = the default corner.
+    anchor: Option<PhysicalPosition<i32>>,
+    /// Where we last put it, to tell our own moves from a drag. It differs from `anchor`
+    /// while the badge is too big to fit there.
+    placed: PhysicalPosition<i32>,
 }
 
 impl Badge {
@@ -36,7 +53,7 @@ impl Badge {
         compact: bool,
         content: Content,
     ) -> Result<Self> {
-        let (w, h) = render::badge_size(compact, content.rows.len());
+        let (w, h) = render::badge_size(&content.view(compact));
         let window = WindowBuilder::new()
             .with_title("claude-meter")
             .with_decorations(false)
@@ -44,18 +61,17 @@ impl Badge {
             .with_always_on_top(true)
             .with_skip_taskbar(true)
             .with_inner_size(LogicalSize::new(w, h))
+            // Without this, Windows keeps the window wider than a short compact line.
+            .with_min_inner_size(LogicalSize::new(1.0, 1.0))
             .with_visible(false)
             .build(target)
             .context("creating the badge window")?;
         let window = Rc::new(window);
-        let pos = position
-            .filter(|p| on_some_monitor(&window, *p))
-            .map(|p| keep_on_monitor(&window, p))
-            .unwrap_or_else(|| default_position(&window));
-        window.set_outer_position(pos);
+        let anchor = position.filter(|p| on_some_monitor(&window, *p));
         let context = softbuffer::Context::new(window.clone()).map_err(|e| anyhow!("{e}"))?;
         let surface = Surface::new(&context, window.clone()).map_err(|e| anyhow!("{e}"))?;
-        let mut badge = Self { surface, window, compact, content };
+        let mut badge = Self { surface, window, compact, content, anchor, placed: PhysicalPosition::new(0, 0) };
+        badge.place();
         badge.redraw();
         badge.window.set_visible(true);
         Ok(badge)
@@ -70,31 +86,51 @@ impl Badge {
         self.window.hwnd() as isize
     }
 
+    /// Where the person put the badge, if they ever moved it.
     pub fn position(&self) -> Option<PhysicalPosition<i32>> {
-        self.window.outer_position().ok()
+        self.anchor
+    }
+
+    /// The window moved: remember where, unless it was us making room for its size.
+    pub fn moved(&mut self) {
+        if let Ok(p) = self.window.outer_position()
+            && p != self.placed
+        {
+            self.anchor = Some(p);
+            self.placed = p;
+        }
+    }
+
+    /// Put the badge where the person left it, or as close as its size allows.
+    fn place(&mut self) {
+        let p = match self.anchor {
+            Some(p) => keep_on_monitor(&self.window, p),
+            None => default_position(&self.window),
+        };
+        self.window.set_outer_position(p);
+        self.placed = self.window.outer_position().unwrap_or(p);
     }
 
     pub fn drag(&self) {
         let _ = self.window.drag_window();
     }
 
-    /// New numbers and/or layout. Resizes when the number of rows or the mode changes.
+    /// New numbers and/or layout. Resizes when the rows, the mode or the compact text need it.
     pub fn update(&mut self, content: Content, compact: bool) {
         if content == self.content && compact == self.compact {
             return;
         }
-        let resize = compact != self.compact || content.rows.len() != self.content.rows.len();
+        // Left hanging off a screen on purpose: new text alone is no reason to pull it back.
+        let hanging = self.window.outer_position().is_ok_and(|p| keep_on_monitor(&self.window, p) != p);
+        let same_layout = compact == self.compact && content.rows.len() == self.content.rows.len();
+        let before = render::badge_size(&self.content.view(self.compact));
+        let (w, h) = render::badge_size(&content.view(compact));
         self.content = content;
         self.compact = compact;
-        if resize {
-            let (w, h) = render::badge_size(compact, self.content.rows.len());
+        if (w, h) != before {
             self.window.set_inner_size(LogicalSize::new(w, h));
-            // A bigger badge (more rows, or out of compact) mustn't spill off the screen.
-            if let Ok(p) = self.window.outer_position() {
-                let kept = keep_on_monitor(&self.window, p);
-                if kept != p {
-                    self.window.set_outer_position(kept);
-                }
+            if !(hanging && same_layout) {
+                self.place();
             }
         }
         self.redraw();
@@ -106,13 +142,7 @@ impl Badge {
         if self.surface.resize(w, h).is_err() {
             return;
         }
-        let view = BadgeView {
-            rows: &self.content.rows,
-            compact_line: &self.content.compact_line,
-            compact: self.compact,
-            stale: self.content.stale,
-            note: self.content.note.as_deref(),
-        };
+        let view = self.content.view(self.compact);
         let pixels = render::badge(w.get(), h.get(), self.window.scale_factor() as f32, &view);
         if let Ok(mut buf) = self.surface.buffer_mut() {
             let n = buf.len().min(pixels.len());
