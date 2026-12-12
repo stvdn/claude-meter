@@ -6,9 +6,12 @@ A tiny Windows tray app, written in Rust, that always shows how much of your Cla
 
 ## What you see
 - **Tray icon:** your session percent on a green, amber or red tile (whichever limit is most urgent sets the color), with the weekly percent as a bar along the bottom. A gray tile means the last update failed, and `?` means you're signed out.
-- **Tooltip and menu:** session and weekly usage with reset times, any extra limits claude.ai reports (for example a weekly cap on one model), and which products used this week's allowance (for example "Claude Code 88% · Cowork 12%").
-- **Floating badge:** a small always-on-top window with a bar for each limit. Drag it anywhere, and right-click it for the menu. **Compact badge** shrinks it to one line.
+- **Flyout:** left-click the tray icon for a panel with a card for the session and the week: time left until the reset and its clock time, percent used and left, and a bar that shows how much of the window has passed (gray, with a white "now" tick) behind how much you've used (color). A pill and one sentence say whether you're under or ahead of pace, for example "At this rate you hit 100% around 3:52 PM, 38m before the reset." Below them are any extra limits claude.ai reports (for example a weekly cap on one model) and which products used this week's allowance (for example "Claude Code 88% · Cowork 12%"). The refresh button updates now. Click away or press Esc to close it.
+- **Tooltip and menu:** time left and reset time for each limit, plus a line when you're on track to run out before the reset ("Ahead of pace: limit ~3:52 PM"). Right-click the tray icon for the menu.
+- **Floating badge:** a small always-on-top window with a row per limit: percent, time left, the same time-passed bar, and the reset time or a pace warning under it. Drag it anywhere, and right-click it for the menu. **Compact badge** shrinks it to one line led by the session countdown ("2h 14m | 72% wk 61%"), or "Back at 4:30 PM" once you hit the limit.
 - **Menu:** Refresh now, Open usage page, Sign in / Sign out, Show badge, Compact badge, Start with Windows, Quit.
+
+**Pace** compares usage with time: the session window is 5 hours and the weekly ones 7 days, so from the reset time claude-meter knows how much of each window has passed. If you keep using Claude at the rate so far, it projects when you'd reach 100%. "Ahead of pace" means that comes before the reset. In the first 5% of a window it says "Too early to tell". Countdowns redraw every 30 seconds.
 
 ## Goals
 - Under 10 MB of RAM and about 0% CPU when idle: no async runtime and no GUI framework. (Measured: about 5 MB private memory and 0 CPU between polls.)
@@ -37,18 +40,18 @@ A layered monolith with the business logic in the middle. The application layer 
 flowchart TD
     main["main.rs<br/>composition root"] --> presentation
     main --> infrastructure
-    presentation["presentation/<br/>tray · badge · render · format · login window · cli"] --> application
+    presentation["presentation/<br/>tray · flyout · badge · render · format · login window · cli"] --> application
     infrastructure["infrastructure/<br/>claude.ai API · Credential Manager · config file · registry"] -- implements ports --> application
     application["application/<br/>poller · state · settings · ports"] --> domain
-    domain["domain/<br/>Usage · Window · Level"]
+    domain["domain/<br/>Usage · Window · Level · Pace"]
 ```
 
 | Layer | Holds | Depends on |
 | --- | --- | --- |
-| `domain/` | Usage windows, limits, urgency levels and thresholds. Pure, no I/O | nothing |
+| `domain/` | Usage windows, limits, urgency levels and thresholds, and pace (time passed in a window and when usage would run out). Pure, no I/O | nothing |
 | `application/` | Use cases: the poll and backoff loop (`poller.rs`), app state and sign-in/out (`state.rs`), settings data, and the ports (`ports.rs`: `UsageSource`, `SessionStore`, `SettingsStore`, `Autostart`) | domain |
 | `infrastructure/` | Adapters: claude.ai over HTTP (`ureq`, tolerant JSON parsing), Windows Credential Manager, `%APPDATA%\claude-meter\config.toml`, the per-user `Run` registry value | application, domain |
-| `presentation/` | Tray icon and menu, floating badge (`softbuffer`, `tiny-skia`, Segoe UI via `ab_glyph`), text formatting, WebView2 sign-in window, `--once`/`--logout` | application, domain |
+| `presentation/` | Tray icon and menu, flyout, floating badge (`softbuffer`, `tiny-skia`, Segoe UI via `ab_glyph`), text formatting, WebView2 sign-in window, `--once`/`--logout` | application, domain |
 | `main.rs` | Picks the real adapters and hands them to the presentation layer | everything |
 
 `tests/architecture.rs` fails the build if a layer imports one it shouldn't, or if `domain/` or `application/` use UI, HTTP or Windows crates.
