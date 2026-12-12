@@ -355,6 +355,7 @@ pub struct Flyout {
     surface: Surface<Rc<Window>, Rc<Window>>,
     window: Rc<Window>,
     content: Content,
+    anchor: Anchor,
     /// Last cursor position, in physical pixels.
     cursor: (f64, f64),
 }
@@ -376,7 +377,7 @@ impl Flyout {
         window.set_outer_position(position(&window, anchor));
         let context = softbuffer::Context::new(window.clone()).map_err(|e| anyhow!("{e}"))?;
         let surface = Surface::new(&context, window.clone()).map_err(|e| anyhow!("{e}"))?;
-        let mut flyout = Self { surface, window, content, cursor: (0.0, 0.0) };
+        let mut flyout = Self { surface, window, content, anchor, cursor: (0.0, 0.0) };
         flyout.redraw();
         flyout.window.set_visible(true);
         flyout.window.set_focus();
@@ -395,14 +396,9 @@ impl Flyout {
         self.content = content;
         if resize {
             let (w, h) = size(&self.content);
-            let before = self.window.outer_size();
             self.window.set_inner_size(LogicalSize::new(w, h));
-            // Keep the bottom edge where it was, so it stays against the taskbar.
-            if let Ok(p) = self.window.outer_position() {
-                let after = self.window.outer_size();
-                let dy = after.height as i32 - before.height as i32;
-                self.window.set_outer_position(PhysicalPosition::new(p.x, p.y - dy));
-            }
+            // Stay against the taskbar, whichever edge it's on.
+            self.window.set_outer_position(position(&self.window, self.anchor));
         }
         self.redraw();
     }

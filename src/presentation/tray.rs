@@ -159,8 +159,9 @@ impl Ui {
             _ => flyout::Content::default(),
         };
         c.stale = self.state.stale();
-        c.status = self.status_line();
-        c.updated = match self.updated_at {
+        // The menu's font has the warning sign; the one the flyout draws with doesn't.
+        c.status = self.status_line().map(|s| s.trim_start_matches("⚠ ").to_string());
+        c.updated = match self.updated_at.filter(|_| self.state.signed_in()) {
             Some(t) => format!("Updated {}", t.format("%-I:%M %p")),
             None => "Not updated yet".to_string(),
         };
@@ -317,6 +318,7 @@ impl Ui {
             eprintln!("warning: {e:#}");
         }
         let _ = self.poller.send(self.state.sign_out());
+        self.updated_at = None;
         self.refresh(target);
     }
 
@@ -451,6 +453,9 @@ pub fn run(deps: Deps) {
             }
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::DoubleClick { button: TrayButton::Left, .. })) => {
                 ui.close_flyout();
+                // Even if the first click already closed it: the second button-up is still
+                // to come and mustn't open it over the browser.
+                ui.flyout_closed = Some(Instant::now());
                 open_url(USAGE_URL)
             }
             // Rebuild on hover so countdowns in the menu are current when it opens.
@@ -499,7 +504,8 @@ pub fn run(deps: Deps) {
                         }
                     }
                     WindowEvent::Moved(_) if is_badge => {
-                        if let Some(b) = ui.badge.take() {
+                        if let Some(mut b) = ui.badge.take() {
+                            b.moved();
                             ui.remember_badge_position(&b);
                             ui.badge = Some(b);
                         }
