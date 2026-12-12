@@ -323,8 +323,10 @@ pub fn badge(width: u32, height: u32, scale: f32, v: &BadgeView) -> Vec<u32> {
             let left_size = fit(&r.left, size, w * 0.5);
             draw_text(&mut pm, &r.left, w - u(12.0) - text_width(&r.left, left_size), y, left_size, &TEXT);
             usage_bar(&mut pm, (u(12.0), y + u(19.0), w - u(24.0), u(9.0)), r.percent, r.elapsed, &color);
+            // A pace warning is at least amber, however little is used so far.
+            let alert = accent(r.level.max(Level::Warn));
             let sub_size = fit(&r.sub, u(11.0), w - u(24.0));
-            draw_text(&mut pm, &r.sub, u(12.0), y + u(31.0), sub_size, if r.alert { &color } else { &MUTED });
+            draw_text(&mut pm, &r.sub, u(12.0), y + u(31.0), sub_size, if r.alert { &alert } else { &MUTED });
         }
     }
     to_xrgb(&pm)
