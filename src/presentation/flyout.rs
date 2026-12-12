@@ -80,11 +80,15 @@ impl Card {
         Card {
             label: label.into(),
             sub: sub.into(),
-            pace: format::pace_label(timing).into(),
+            pace: format::pace_label(w, timing).into(),
             tone,
             level: w.level(),
             left: resets.map_or_else(|| "—".to_string(), |t| format::countdown(now, t)),
-            at: resets.map_or_else(|| "starts on next use".to_string(), |t| format!("at {}", format::when(t, now, tz))),
+            at: match (resets, w.resets_at) {
+                (Some(t), _) => format!("at {}", format::when(t, now, tz)),
+                (None, Some(_)) => "resetting now".to_string(),
+                (None, None) => "starts on next use".to_string(),
+            },
             percent: w.percent,
             elapsed: timing.map(|t| t.elapsed),
             start: timing.map(|t| edge(t.start)).unwrap_or_default(),

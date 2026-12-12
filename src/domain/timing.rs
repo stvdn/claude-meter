@@ -45,9 +45,10 @@ pub struct Timing {
 const MIN_ELAPSED: f32 = 0.05;
 
 impl Window {
-    /// Measure this window, `length` long, at `now`. `None` when it hasn't started.
+    /// Measure this window, `length` long, at `now`. `None` when it isn't running:
+    /// not started yet, or already reset and waiting for new numbers.
     pub fn timing(&self, now: DateTime<Utc>, length: TimeDelta) -> Option<Timing> {
-        let resets_at = self.resets_at?;
+        let resets_at = self.resets_at.filter(|t| *t > now)?;
         let start = resets_at - length;
         let total = length.num_seconds().max(1) as f32;
         let passed = (now - start).num_seconds().clamp(0, length.num_seconds()) as f32;
@@ -138,9 +139,9 @@ mod tests {
     }
 
     #[test]
-    fn elapsed_is_clamped() {
-        // Reset already passed (stale numbers): the whole window has gone.
-        let w = session(40.0, "2026-11-23T12:00:00Z");
-        assert_eq!(w.timing(t("2026-11-23T12:30:00Z"), SESSION_LENGTH).unwrap().elapsed, 1.0);
+    fn a_window_past_its_reset_has_no_timing() {
+        // Old numbers, read after the reset: their pace means nothing any more.
+        let w = session(100.0, "2026-11-23T12:00:00Z");
+        assert_eq!(w.timing(t("2026-11-23T12:30:00Z"), SESSION_LENGTH), None);
     }
 }

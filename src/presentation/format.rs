@@ -114,8 +114,9 @@ where
 }
 
 /// Short verdict for a pill: `"Ahead of pace"`.
-pub fn pace_label(timing: Option<Timing>) -> &'static str {
+pub fn pace_label(w: &Window, timing: Option<Timing>) -> &'static str {
     match timing.map(|t| t.pace) {
+        None if w.resets_at.is_some() => "Resetting",
         None => "Not started",
         Some(Pace::TooEarly) => "Too early to tell",
         Some(Pace::Under { .. }) => "Under pace",
@@ -129,7 +130,12 @@ pub fn pace_note<Tz: TimeZone>(w: &Window, timing: Option<Timing>, now: DateTime
 where
     Tz::Offset: Display,
 {
-    let Some(timing) = timing else { return "Starts when you next use Claude.".to_string() };
+    let Some(timing) = timing else {
+        return match w.resets_at {
+            Some(_) => "This window has reset. Waiting for new numbers.".to_string(),
+            None => "Starts when you next use Claude.".to_string(),
+        };
+    };
     let resets_at = w.resets_at.unwrap_or(now);
     match timing.pace {
         Pace::TooEarly => "Too early in the window to project a pace.".to_string(),
@@ -142,7 +148,7 @@ where
             countdown(runs_out, resets_at)
         ),
         Pace::Limited => format!(
-            "Usage is paused. You can use Claude again at {}, in {}.",
+            "You've used all of this limit. It resets at {}, in {}.",
             when(resets_at, now, tz),
             countdown(now, resets_at)
         ),
@@ -201,12 +207,14 @@ pub fn compact_line<Tz: TimeZone>(usage: &Usage, now: DateTime<Utc>, tz: &Tz) ->
 where
     Tz::Offset: Display,
 {
+    if let Some(t) = usage.blocked_until(now) {
+        return format!("Back at {}  {}", when(t, now, tz), countdown(now, t));
+    }
     let Some(s) = &usage.session else {
         return usage.weekly.as_ref().map_or_else(String::new, |w| format!("wk {}", percent_label(w.percent)));
     };
     let week = usage.weekly.as_ref().map(|w| format!("  wk {}", percent_label(w.percent))).unwrap_or_default();
     match s.resets_at.filter(|t| *t > now) {
-        Some(t) if s.percent >= 100.0 => format!("Back at {}  {}", when(t, now, tz), countdown(now, t)),
         Some(t) => format!("{}  |  {}{week}", countdown(now, t), percent_label(s.percent)),
         None => format!("{}{week}", percent_label(s.percent)),
     }
@@ -219,12 +227,15 @@ where
     Tz::Offset: Display,
 {
     let Some(t) = w.resets_at.filter(|t| *t > now) else {
-        let left = if w.resets_at.is_some() { "Resetting" } else { "Not started" };
-        return (left.to_string(), "Starts when you next use Claude".to_string(), false);
+        let (left, sub) = match w.resets_at {
+            Some(_) => ("Resetting", "Waiting for new numbers"),
+            None => ("Not started", "Starts when you next use Claude"),
+        };
+        return (left.to_string(), sub.to_string(), false);
     };
     let left = format!("{} left", countdown(now, t));
     match timing.map(|t| t.pace) {
-        Some(Pace::Limited) => (left, format!("Limit reached · back at {}", when(t, now, tz)), true),
+        Some(Pace::Limited) => (left, format!("Limit reached · resets {}", when(t, now, tz)), true),
         Some(Pace::Ahead { runs_out }) => {
             (left, format!("Hits limit ~{} · resets {}", when(runs_out, now, tz), when(t, now, tz)), true)
         }
@@ -280,7 +291,7 @@ mod tests {
         let hot = Window { percent: 72.0, resets_at: Some(t("2026-11-23T13:00:00Z")), severity: None };
         let timing = hot.timing(now, SESSION_LENGTH);
         assert_eq!(pace_line(timing, now, &utc).unwrap(), "Ahead of pace: limit ~10:46 AM");
-        assert_eq!(pace_label(timing), "Ahead of pace");
+        assert_eq!(pace_label(&hot, timing), "Ahead of pace");
         assert_eq!(pace_note(&hot, timing, now, &utc), "At this rate you hit 100% around 10:46 AM, 2h 14m before the reset.");
         let calm = session.timing(now, SESSION_LENGTH);
         assert_eq!(pace_line(calm, now, &utc), None);
@@ -312,6 +323,21 @@ mod tests {
         assert_eq!(compact_line(&usage, now, &utc), "2h 14m  |  72%  wk 61%");
         usage.session.as_mut().unwrap().percent = 100.0;
         assert_eq!(compact_line(&usage, now, &utc), "Back at 12:14 PM  2h 14m");
+        // The week is used up too: the session's reset doesn't bring Claude back.
+        usage.weekly = Some(Window { percent: 100.0, resets_at: Some(t("2026-11-26T18:00:00Z")), severity: None });
+        assert_eq!(compact_line(&usage, now, &utc), "Back at Thu 6:00 PM  3d 8h");
+    }
+
+    #[test]
+    fn a_window_past_its_reset_says_so_everywhere() {
+        let now = t("2026-11-23T10:00:00Z");
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let w = Window { percent: 100.0, resets_at: Some(t("2026-11-23T09:59:00Z")), severity: None };
+        let timing = w.timing(now, SESSION_LENGTH);
+        assert_eq!(pace_label(&w, timing), "Resetting");
+        assert_eq!(pace_line(timing, now, &utc), None);
+        assert_eq!(pace_note(&w, timing, now, &utc), "This window has reset. Waiting for new numbers.");
+        assert_eq!(badge_texts(&w, timing, now, &utc), ("Resetting".into(), "Waiting for new numbers".into(), false));
     }
 
     #[test]
