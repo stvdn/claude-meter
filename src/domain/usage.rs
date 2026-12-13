@@ -48,6 +48,18 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// When Claude is usable again, if the session or the week is used up: the later
+    /// reset when both are.
+    pub fn blocked_until(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.session
+            .iter()
+            .chain(&self.weekly)
+            .filter(|w| w.percent >= 100.0)
+            .filter_map(|w| w.resets_at)
+            .filter(|t| *t > now)
+            .max()
+    }
+
     /// The most urgent level across every window.
     pub fn level(&self) -> Level {
         self.session

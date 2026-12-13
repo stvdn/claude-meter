@@ -7,23 +7,28 @@
 //! window is open.
 
 use super::badge::{self, Badge};
+use super::flyout::{self, Flyout};
 use super::format;
 use super::login_window::{self, LoginWindow};
-use super::render::{self, IconState};
+use super::render::{self, BadgeRow, IconState};
 use crate::application::poller::{Command, Poller, Update};
 use crate::application::ports::{Autostart, FetchError, SessionStore, SettingsStore, UsageSource};
 use crate::application::state::{AppState, Status};
+use crate::domain::{SESSION_LENGTH, WEEK_LENGTH, Window, window_length};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 use tao::dpi::PhysicalPosition;
 use tao::event::{ElementState, Event, MouseButton, WindowEvent};
+use tao::keyboard::Key;
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget};
 use tray_icon::menu::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, MouseButton as TrayButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{Icon, MouseButton as TrayButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const USAGE_URL: &str = "https://claude.ai/settings/usage";
 const ICON_SIZE: u32 = 32;
+/// How often countdowns are redrawn between polls (they show minutes).
+const CLOCK_TICK: Duration = Duration::from_secs(30);
 
 /// The adapters the tray app runs on, chosen by `main`.
 pub struct Deps {
@@ -59,10 +64,18 @@ struct Ui {
     poller: Sender<Command>,
     /// When to write the badge position after a drag (debounced).
     save_due: Option<Instant>,
+    /// When to redraw the countdowns next.
+    next_tick: Instant,
     tray: TrayIcon,
     menu: Menu,
     login: Option<LoginWindow>,
     badge: Option<Badge>,
+    flyout: Option<Flyout>,
+    /// When the flyout last closed. A click on the tray icon takes focus from the flyout
+    /// before the click arrives, so this tells "close it" from "open it".
+    flyout_closed: Option<Instant>,
+    /// When the numbers last arrived.
+    updated_at: Option<chrono::DateTime<chrono::Local>>,
     webview_profile: PathBuf,
 }
 
@@ -86,11 +99,15 @@ impl Ui {
     }
 
     fn tooltip(&self) -> String {
+        // The status line (why numbers may be old) must survive the 127-character cap,
+        // so the usage lines get what it leaves.
+        let status = self.status_line();
+        let budget = 127usize.saturating_sub(status.as_ref().map_or(0, |s| s.chars().count() + 1));
         let mut t = match self.state.usage() {
-            Some(u) if self.state.signed_in() => format::tooltip(u, chrono::Utc::now(), &chrono::Local),
+            Some(u) if self.state.signed_in() => format::tooltip_within(u, chrono::Utc::now(), &chrono::Local, budget),
             _ => String::new(),
         };
-        if let Some(s) = self.status_line() {
+        if let Some(s) = status {
             if !t.is_empty() {
                 t.push('\n');
             }
@@ -105,21 +122,77 @@ impl Ui {
         match (self.state.status(), self.state.usage()) {
             (Status::SignedOut, _) => c.note = Some("Signed out".into()),
             (_, Some(u)) => {
-                let mut push = |label: &str, w: &crate::domain::Window| c.rows.push((label.to_string(), w.percent, w.level()));
+                let (now, tz) = (chrono::Utc::now(), &chrono::Local);
+                let mut push = |label: &str, w: &Window, length: Option<chrono::TimeDelta>| {
+                    let timing = length.and_then(|l| w.timing(now, l));
+                    let (left, sub, alert) = format::badge_texts(w, timing, now, tz);
+                    c.rows.push(BadgeRow {
+                        label: label.to_string(),
+                        percent: w.percent,
+                        level: w.level(),
+                        elapsed: timing.map(|t| t.elapsed),
+                        left,
+                        sub,
+                        alert,
+                    });
+                };
                 if let Some(w) = &u.session {
-                    push("Session", w);
+                    push("Session", w, Some(SESSION_LENGTH));
                 }
                 if let Some(w) = &u.weekly {
-                    push("Week", w);
+                    push("Week", w, Some(WEEK_LENGTH));
                 }
                 for l in &u.others {
                     let label = format::limit_label(&l.kind);
-                    push(label.strip_prefix("Week · ").unwrap_or(&label), &l.window);
+                    push(label.strip_prefix("Week · ").unwrap_or(&label), &l.window, window_length(&l.kind));
                 }
+                c.compact_line = format::compact_line(u, now, tz);
             }
             (_, None) => c.note = Some("Loading…".into()),
         }
         c
+    }
+
+    fn flyout_content(&self) -> flyout::Content {
+        let mut c = match (self.state.usage(), self.state.signed_in()) {
+            (Some(u), true) => flyout::Content::from_usage(u, chrono::Utc::now(), &chrono::Local),
+            _ => flyout::Content::default(),
+        };
+        c.stale = self.state.stale();
+        // The menu's font has the warning sign; the one the flyout draws with doesn't.
+        c.status = self.status_line().map(|s| s.trim_start_matches("⚠ ").to_string());
+        c.updated = match self.updated_at.filter(|_| self.state.signed_in()) {
+            Some(t) => format!("Updated {}", t.format("%-I:%M %p")),
+            None => "Not updated yet".to_string(),
+        };
+        c
+    }
+
+    /// Open the flyout over the tray icon, or close it if it's open.
+    fn toggle_flyout<T: 'static>(&mut self, target: &EventLoopWindowTarget<T>, anchor: flyout::Anchor) {
+        if self.flyout.take().is_some() || self.flyout_closed.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+            self.flyout_closed = None;
+            return;
+        }
+        match Flyout::open(target, anchor, self.flyout_content()) {
+            Ok(f) => self.flyout = Some(f),
+            Err(e) => eprintln!("flyout: {e:#}"),
+        }
+    }
+
+    fn close_flyout(&mut self) {
+        if self.flyout.take().is_some() {
+            self.flyout_closed = Some(Instant::now());
+        }
+    }
+
+    fn sync_flyout(&mut self) {
+        if self.flyout.is_some() {
+            let content = self.flyout_content();
+            if let Some(f) = &mut self.flyout {
+                f.update(content);
+            }
+        }
     }
 
     fn build_menu(&self) -> Menu {
@@ -128,15 +201,22 @@ impl Ui {
         let now = chrono::Utc::now();
         let signed_in = self.state.signed_in();
         if let (Some(u), true) = (self.state.usage(), signed_in) {
+            let tz = &chrono::Local;
             if let Some(w) = &u.session {
-                let _ = menu.append(&info(&format::window_line("Session", w, now, &chrono::Local, false)));
+                let _ = menu.append(&info(&format::window_line("Session", w, now, tz)));
+                if let Some(line) = format::pace_line(format::session_timing(u, now), now, tz) {
+                    let _ = menu.append(&info(&line));
+                }
             }
             if let Some(w) = &u.weekly {
-                let _ = menu.append(&info(&format::window_line("Week", w, now, &chrono::Local, true)));
+                let _ = menu.append(&info(&format::window_line("Week", w, now, tz)));
+                if let Some(line) = format::pace_line(format::week_timing(u, now), now, tz) {
+                    let _ = menu.append(&info(&line));
+                }
             }
             for l in &u.others {
                 let label = format::limit_label(&l.kind);
-                let _ = menu.append(&info(&format::window_line(&label, &l.window, now, &chrono::Local, true)));
+                let _ = menu.append(&info(&format::window_line(&label, &l.window, now, tz)));
             }
             if let Some(line) = format::breakdown_line(&u.breakdown) {
                 let _ = menu.append(&info(&line));
@@ -177,6 +257,19 @@ impl Ui {
         let _ = self.tray.set_tooltip(Some(self.tooltip()));
         self.rebuild_menu();
         self.sync_badge(target);
+        self.sync_flyout();
+    }
+
+    /// Redraw what shows a countdown; the numbers themselves only change on a poll.
+    fn tick<T: 'static>(&mut self, target: &EventLoopWindowTarget<T>) {
+        // Windows may refuse the flyout focus (another app holds the foreground), and then
+        // no focus-lost event ever closes it: don't leave it stranded on top.
+        if self.flyout.as_ref().is_some_and(|f| !f.is_focused()) {
+            self.close_flyout();
+        }
+        let _ = self.tray.set_tooltip(Some(self.tooltip()));
+        self.sync_badge(target);
+        self.sync_flyout();
     }
 
     fn sync_badge<T: 'static>(&mut self, target: &EventLoopWindowTarget<T>) {
@@ -225,6 +318,7 @@ impl Ui {
             eprintln!("warning: {e:#}");
         }
         let _ = self.poller.send(self.state.sign_out());
+        self.updated_at = None;
         self.refresh(target);
     }
 
@@ -256,7 +350,11 @@ impl Ui {
     }
 
     fn on_update<T: 'static>(&mut self, update: Update, target: &EventLoopWindowTarget<T>) {
+        let usage = matches!(update, Update::Usage(_));
         if self.state.apply(update) {
+            if usage {
+                self.updated_at = Some(chrono::Local::now());
+            }
             self.refresh(target);
         }
     }
@@ -309,7 +407,7 @@ pub fn run(deps: Deps) {
     let tray = TrayIconBuilder::new()
         .with_tooltip("claude-meter")
         .with_menu(Box::new(menu.clone()))
-        .with_menu_on_left_click(true)
+        .with_menu_on_left_click(false)
         .with_icon(Icon::from_rgba(render::tray_icon(IconState::Loading, ICON_SIZE), ICON_SIZE, ICON_SIZE).expect("icon"))
         .build()
         .expect("creating the tray icon");
@@ -318,10 +416,14 @@ pub fn run(deps: Deps) {
         state,
         poller: tx,
         save_due: None,
+        next_tick: Instant::now() + CLOCK_TICK,
         tray,
         menu,
         login: None,
         badge: None,
+        flyout: None,
+        flyout_closed: None,
+        updated_at: None,
         webview_profile: deps.webview_profile,
     };
     let mut first_run_login = session.is_none();
@@ -340,7 +442,20 @@ pub fn run(deps: Deps) {
             }
             Event::UserEvent(UserEvent::Menu(e)) => ui.on_menu(e, target, flow),
             Event::UserEvent(UserEvent::Update(u)) => ui.on_update(u, target),
+            Event::UserEvent(UserEvent::Tray(TrayIconEvent::Click {
+                button: TrayButton::Left,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            })) => {
+                let anchor = (rect.position.x as i32, rect.position.y as i32, rect.size.width as i32, rect.size.height as i32);
+                ui.toggle_flyout(target, anchor);
+            }
             Event::UserEvent(UserEvent::Tray(TrayIconEvent::DoubleClick { button: TrayButton::Left, .. })) => {
+                ui.close_flyout();
+                // Even if the first click already closed it: the second button-up is still
+                // to come and mustn't open it over the browser.
+                ui.flyout_closed = Some(Instant::now());
                 open_url(USAGE_URL)
             }
             // Rebuild on hover so countdowns in the menu are current when it opens.
@@ -349,7 +464,27 @@ pub fn run(deps: Deps) {
             Event::WindowEvent { window_id, event, .. } => {
                 let is_login = ui.login.as_ref().is_some_and(|w| w.id() == window_id);
                 let is_badge = ui.badge.as_ref().is_some_and(|b| b.id() == window_id);
+                let is_flyout = ui.flyout.as_ref().is_some_and(|f| f.id() == window_id);
                 match event {
+                    WindowEvent::Focused(false) if is_flyout => ui.close_flyout(),
+                    WindowEvent::KeyboardInput { event, .. } if is_flyout && event.logical_key == Key::Escape => {
+                        ui.close_flyout()
+                    }
+                    WindowEvent::CursorMoved { position, .. } if is_flyout => {
+                        if let Some(f) = &mut ui.flyout {
+                            f.set_cursor(position.x, position.y);
+                        }
+                    }
+                    WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } if is_flyout => {
+                        if ui.flyout.as_ref().is_some_and(Flyout::cursor_on_refresh) {
+                            let _ = ui.poller.send(Command::Refresh);
+                        }
+                    }
+                    WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) if is_flyout => {
+                        if let Some(f) = &mut ui.flyout {
+                            f.redraw();
+                        }
+                    }
                     WindowEvent::CloseRequested if is_login => {
                         ui.login = None;
                         ui.refresh(target);
@@ -369,7 +504,8 @@ pub fn run(deps: Deps) {
                         }
                     }
                     WindowEvent::Moved(_) if is_badge => {
-                        if let Some(b) = ui.badge.take() {
+                        if let Some(mut b) = ui.badge.take() {
+                            b.moved();
                             ui.remember_badge_position(&b);
                             ui.badge = Some(b);
                         }
@@ -386,6 +522,9 @@ pub fn run(deps: Deps) {
                 if let Some(b) = ui.badge.as_mut().filter(|b| b.id() == window_id) {
                     b.redraw();
                 }
+                if let Some(f) = ui.flyout.as_mut().filter(|f| f.id() == window_id) {
+                    f.redraw();
+                }
             }
             _ => {}
         }
@@ -393,17 +532,20 @@ pub fn run(deps: Deps) {
         if ui.login.is_some() {
             ui.poll_login(target);
         }
-        // Wake only for the sign-in check or a pending settings save; otherwise sleep.
+        // Wake only for the sign-in check, a pending settings save or the countdown tick.
         let now = Instant::now();
+        if ui.next_tick <= now {
+            ui.tick(target);
+            ui.next_tick = now + CLOCK_TICK;
+        }
         let quitting = *flow == ControlFlow::Exit;
         if (quitting || ui.save_due.is_some_and(|d| d <= now)) && ui.save_due.take().is_some() {
             ui.state.save_settings();
         }
         if *flow != ControlFlow::Exit {
             let next_login = ui.login.as_ref().map(|_| now + Duration::from_secs(1));
-            if let Some(t) = [next_login, ui.save_due].into_iter().flatten().min() {
-                *flow = ControlFlow::WaitUntil(t);
-            }
+            let wake = [next_login, ui.save_due, Some(ui.next_tick)].into_iter().flatten().min();
+            *flow = ControlFlow::WaitUntil(wake.unwrap_or(ui.next_tick));
         }
     });
 }
