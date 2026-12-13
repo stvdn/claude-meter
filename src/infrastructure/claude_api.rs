@@ -116,7 +116,7 @@ fn parse_breakdown(v: &Value) -> Vec<Share> {
             (percent > 0).then(|| Share { name: name.to_string(), percent })
         })
         .collect();
-    shares.sort_by(|a, b| b.percent.cmp(&a.percent));
+    shares.sort_by_key(|s| std::cmp::Reverse(s.percent));
     shares
 }
 

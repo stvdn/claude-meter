@@ -83,7 +83,7 @@ impl Badge {
 
     pub fn hwnd(&self) -> isize {
         use tao::platform::windows::WindowExtWindows;
-        self.window.hwnd() as isize
+        self.window.hwnd()
     }
 
     /// Where the person put the badge, if they ever moved it.
