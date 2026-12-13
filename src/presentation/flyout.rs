@@ -5,10 +5,10 @@
 use super::format::{self, percent_label};
 use super::render::{self, MUTED, Rgb, SURFACE, TEXT, draw_text, level_accent, rounded_rect, text_width, usage_bar};
 use crate::domain::{Level, Pace, SESSION_LENGTH, Usage, WEEK_LENGTH, Window as UsageWindow};
-use chrono::{DateTime, TimeDelta, TimeZone, Utc};
-use std::fmt::Display;
 use anyhow::{Context, Result, anyhow};
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use softbuffer::Surface;
+use std::fmt::Display;
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use tao::dpi::{LogicalSize, PhysicalPosition};
@@ -116,7 +116,12 @@ impl Content {
                 Some(t) => format!("resets {}", format::when(t, now, tz)),
                 None => "not started".to_string(),
             };
-            c.others.push(Other { label: format::limit_label(&l.kind), percent: l.window.percent, level: l.window.level(), text });
+            c.others.push(Other {
+                label: format::limit_label(&l.kind),
+                percent: l.window.percent,
+                level: l.window.level(),
+                text,
+            });
         }
         c.breakdown = format::breakdown_line(&u.breakdown);
         c
@@ -484,7 +489,11 @@ mod tests {
 
     #[test]
     fn draws_into_a_buffer_of_its_size() {
-        let c = Content { updated: "Updated 4:12 PM".into(), cards: vec![card("At this rate you hit 100% around 3:52 PM.")], ..Content::default() };
+        let c = Content {
+            updated: "Updated 4:12 PM".into(),
+            cards: vec![card("At this rate you hit 100% around 3:52 PM.")],
+            ..Content::default()
+        };
         let (w, h) = size(&c);
         assert_eq!(draw(w as u32, h as u32, 1.0, &c).len(), (w * h) as usize);
         assert_eq!(draw(w as u32 * 2, h as u32 * 2, 2.0, &c).len(), (w * h * 4.0) as usize);
@@ -503,7 +512,10 @@ mod tests {
         };
         let c = Content::from_usage(&usage, now, &utc);
         let (s, w) = (&c.cards[0], &c.cards[1]);
-        assert_eq!((s.left.as_str(), s.at.as_str(), s.start.as_str(), s.end.as_str()), ("3h 0m", "at 1:00 PM", "8:00 AM", "1:00 PM"));
+        assert_eq!(
+            (s.left.as_str(), s.at.as_str(), s.start.as_str(), s.end.as_str()),
+            ("3h 0m", "at 1:00 PM", "8:00 AM", "1:00 PM")
+        );
         assert_eq!((s.pace.as_str(), s.tone), ("Ahead of pace", Some(Level::Warn)));
         // An hour into the week is too early to judge, so the pill stays neutral.
         assert_eq!((w.start.as_str(), w.end.as_str(), w.tone), ("Mon Nov 23", "Mon Nov 30", None));

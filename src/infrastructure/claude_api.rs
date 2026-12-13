@@ -67,9 +67,7 @@ fn merge(window: Option<Window>, limit: Option<Window>) -> Option<Window> {
 }
 
 fn parse_time(v: Option<&Value>) -> Option<DateTime<Utc>> {
-    v.and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.with_timezone(&Utc))
+    v.and_then(Value::as_str).and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|d| d.with_timezone(&Utc))
 }
 
 /// A key that's present but `null` means the window hasn't started yet, so it's 0% used.
@@ -91,11 +89,7 @@ fn parse_limits(v: &Value) -> Vec<Limit> {
         .iter()
         .filter_map(|l| {
             let kind = l.get("kind").and_then(Value::as_str).filter(|k| !k.is_empty())?;
-            let percent = l
-                .get("percent")
-                .or_else(|| l.get("utilization"))
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0) as f32;
+            let percent = l.get("percent").or_else(|| l.get("utilization")).and_then(Value::as_f64).unwrap_or(0.0) as f32;
             let severity = l.get("severity").and_then(Value::as_str).and_then(parse_severity);
             let window = Window { percent, resets_at: parse_time(l.get("resets_at")), severity };
             Some(Limit { kind: kind.to_string(), window })
@@ -126,9 +120,7 @@ pub fn parse_org_id(body: &str) -> Result<String, FetchError> {
     let v: Value = serde_json::from_str(body).map_err(|e| FetchError::Parse(e.to_string()))?;
     let orgs = v.as_array().ok_or_else(|| FetchError::Parse("organizations is not a list".into()))?;
     let can_chat = |o: &&Value| {
-        o.get("capabilities")
-            .and_then(Value::as_array)
-            .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("chat")))
+        o.get("capabilities").and_then(Value::as_array).is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("chat")))
     };
     let org = orgs.iter().find(can_chat).or_else(|| orgs.first());
     let id = org
@@ -173,14 +165,10 @@ impl ClaudeApi {
             .map_err(|e| FetchError::Network(e.to_string()))?;
         let status = resp.status().as_u16();
         let cf_mitigated = resp.headers().contains_key("cf-mitigated");
-        let body = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| FetchError::Network(e.to_string()))?;
+        let body = resp.body_mut().read_to_string().map_err(|e| FetchError::Network(e.to_string()))?;
         classify(status, cf_mitigated, &body)?;
         Ok(body)
     }
-
 }
 
 impl UsageSource for ClaudeApi {

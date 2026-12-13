@@ -20,8 +20,8 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 use tao::dpi::PhysicalPosition;
 use tao::event::{ElementState, Event, MouseButton, WindowEvent};
-use tao::keyboard::Key;
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopWindowTarget};
+use tao::keyboard::Key;
 use tray_icon::menu::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton as TrayButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -237,7 +237,8 @@ impl Ui {
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&CheckMenuItem::with_id(id::BADGE, "Show badge", true, settings.show_badge, None));
         let _ = menu.append(&CheckMenuItem::with_id(id::COMPACT, "Compact badge", settings.show_badge, settings.compact, None));
-        let _ = menu.append(&CheckMenuItem::with_id(id::AUTOSTART, "Start with Windows", true, self.state.autostart_enabled(), None));
+        let _ =
+            menu.append(&CheckMenuItem::with_id(id::AUTOSTART, "Start with Windows", true, self.state.autostart_enabled(), None));
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&MenuItem::with_id(id::QUIT, "Quit", true, None));
         menu

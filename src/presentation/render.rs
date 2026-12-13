@@ -423,4 +423,3 @@ mod tests {
         assert_eq!(number(100.0), "100");
     }
 }
-

@@ -23,13 +23,7 @@ pub struct Content {
 
 impl Content {
     fn view(&self, compact: bool) -> BadgeView<'_> {
-        BadgeView {
-            rows: &self.rows,
-            compact_line: &self.compact_line,
-            compact,
-            stale: self.stale,
-            note: self.note.as_deref(),
-        }
+        BadgeView { rows: &self.rows, compact_line: &self.compact_line, compact, stale: self.stale, note: self.note.as_deref() }
     }
 }
 

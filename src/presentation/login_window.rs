@@ -6,15 +6,15 @@
 //! Cookies are read asynchronously: the event loop never waits on WebView2.
 //! The webview (and its ~50 MB of browser processes) only exists while this window is open.
 
+use anyhow::{Context, Result};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use anyhow::{Context, Result};
 use tao::dpi::LogicalSize;
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder, WindowId};
-use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2CookieList, ICoreWebView2_2};
+use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_2, ICoreWebView2CookieList};
 use webview2_com::{GetCookiesCompletedHandler, take_pwstr};
 use windows_core::{HSTRING, Interface, PCWSTR, PWSTR};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
@@ -38,8 +38,7 @@ const COOKIE_RETRY: Duration = Duration::from_secs(10);
 /// wry's default WebView2 flags, plus `UserAgentClientHint` so the webview stops sending
 /// `Sec-CH-UA: "Microsoft Edge WebView2"`. Google's sign-in refuses embedded browsers, and
 /// that header (or a user agent that disagrees with it) is how it spots them.
-const BROWSER_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint";
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,UserAgentClientHint";
 
 /// A desktop Edge user agent for the installed WebView2 version, e.g. `Edg/157.0.0.0`.
 /// It has to match the real engine: a stale hard-coded version is itself a red flag.
@@ -84,28 +83,23 @@ impl LoginWindow {
         // Own browser profile, so the person's other browsers are untouched and the
         // sign-in survives restarts (re-login is usually one click).
         let mut context = WebContext::new(Some(profile.to_path_buf()));
-        let mut builder = WebViewBuilder::new_with_web_context(&mut context)
-            .with_url(LOGIN_URL)
-            .with_additional_browser_args(BROWSER_ARGS)
-            // "Continue with Google/Apple" open a popup and hand the result back through
-            // `window.opener`. Without a handler wry blocks every popup, and claude.ai then
-            // says "There was an error logging you in". Let WebView2 open sign-in popups
-            // itself, which keeps the opener link; anything else stays blocked.
-            .with_new_window_req_handler(|url, _| {
-                if is_sign_in_popup(&url) {
-                    NewWindowResponse::Allow
-                } else {
-                    NewWindowResponse::Deny
-                }
-            });
+        let mut builder =
+            WebViewBuilder::new_with_web_context(&mut context)
+                .with_url(LOGIN_URL)
+                .with_additional_browser_args(BROWSER_ARGS)
+                // "Continue with Google/Apple" open a popup and hand the result back through
+                // `window.opener`. Without a handler wry blocks every popup, and claude.ai then
+                // says "There was an error logging you in". Let WebView2 open sign-in popups
+                // itself, which keeps the opener link; anything else stays blocked.
+                .with_new_window_req_handler(|url, _| {
+                    if is_sign_in_popup(&url) { NewWindowResponse::Allow } else { NewWindowResponse::Deny }
+                });
         // Present as regular desktop Edge (WebView2 is the same engine). If the version
         // can't be read, keep WebView2's own user agent rather than guess one.
         if let Some(ua) = edge_user_agent() {
             builder = builder.with_user_agent(&ua);
         }
-        let webview = builder
-            .build(&window)
-            .context("starting WebView2 (is the WebView2 runtime installed?)")?;
+        let webview = builder.build(&window).context("starting WebView2 (is the WebView2 runtime installed?)")?;
         Ok(Self { webview, _context: context, window, reject, cookies: Rc::default() })
     }
 
