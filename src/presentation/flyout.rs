@@ -48,6 +48,14 @@ pub struct Other {
     pub text: String,
 }
 
+/// A promotional credit: `"Projects cloud"`, `"$32.59 left · ends Mon 5:40 PM"`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreditRow {
+    pub label: String,
+    pub percent: f32,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Content {
     /// `"Updated 4:12 PM"`.
@@ -57,6 +65,7 @@ pub struct Content {
     pub stale: bool,
     pub cards: Vec<Card>,
     pub others: Vec<Other>,
+    pub credits: Vec<CreditRow>,
     pub breakdown: Option<String>,
 }
 
@@ -99,7 +108,7 @@ impl Card {
 }
 
 impl Content {
-    /// Cards for the session and the week, a row for each other limit, and the breakdown.
+    /// Cards for the session and the week, a row for each other limit and credit, and the breakdown.
     pub fn from_usage<Tz: TimeZone>(u: &Usage, now: DateTime<Utc>, tz: &Tz) -> Self
     where
         Tz::Offset: Display,
@@ -121,6 +130,14 @@ impl Content {
                 percent: l.window.percent,
                 level: l.window.level(),
                 text,
+            });
+        }
+        for credit in u.credits.iter().filter(|c| !c.ended(now)) {
+            let until = format::credit_until(credit, now, tz).map(|u| format!(" · {u}")).unwrap_or_default();
+            c.credits.push(CreditRow {
+                label: credit.name.clone(),
+                percent: credit.percent(),
+                text: format!("{} left{until}", format::dollars(credit.remaining_dollars())),
             });
         }
         c.breakdown = format::breakdown_line(&u.breakdown);
@@ -304,6 +321,22 @@ fn layout(c: &Content, mut p: Painter) -> f32 {
             p.bar((x0 + 120.0, ry + 4.0, 70.0, 7.0), o.percent, None, &accent(o.level));
             p.text_right(&format!("{} · {}", percent_label(o.percent), o.text), right - 14.0, ry, 11.5, &MUTED);
             ry += 22.0;
+        }
+        y += h + 12.0;
+    }
+
+    if !c.credits.is_empty() {
+        let (cx, cw) = (x0 + 14.0, inner - 28.0);
+        let h = 36.0 + 30.0 * c.credits.len() as f32;
+        p.panel(x0, y, inner, h, 12.0, &CARD);
+        p.text("Bonus credits", cx, y + 12.0, 12.0, &TEXT);
+        let mut ry = y + 34.0;
+        for credit in &c.credits {
+            p.text(&credit.label, cx, ry, 12.0, &BODY);
+            p.text_right(&credit.text, cx + cw, ry, 11.5, &MUTED);
+            // Always the calm color: plan limits take over when a credit runs out.
+            p.bar((cx, ry + 18.0, cw, 5.0), credit.percent, None, &accent(Level::Ok));
+            ry += 30.0;
         }
         y += h + 12.0;
     }
@@ -519,6 +552,25 @@ mod tests {
         assert_eq!((s.pace.as_str(), s.tone), ("Ahead of pace", Some(Level::Warn)));
         // An hour into the week is too early to judge, so the pill stays neutral.
         assert_eq!((w.start.as_str(), w.end.as_str(), w.tone), ("Mon Nov 23", "Mon Nov 30", None));
+    }
+
+    #[test]
+    fn credits_show_until_they_end() {
+        use crate::domain::Credit;
+        let t = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let credit = Credit {
+            name: "Projects cloud".into(),
+            used_dollars: 67.41,
+            limit_dollars: 100.0,
+            until: Some(t("2026-12-14T22:40:00Z")),
+            renews: false,
+        };
+        let usage = Usage { credits: vec![credit], ..Usage::default() };
+        let before = Content::from_usage(&usage, t("2026-12-14T04:00:00Z"), &Utc);
+        assert_eq!(before.credits[0].text, "$32.59 left · ends 10:40 PM");
+        let after = Content::from_usage(&usage, t("2026-12-14T23:00:00Z"), &Utc);
+        assert!(after.credits.is_empty());
+        assert!(size(&before).1 > size(&after).1);
     }
 
     #[test]

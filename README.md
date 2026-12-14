@@ -6,12 +6,14 @@ A tiny Windows tray app, written in Rust, that always shows how much of your Cla
 
 ## What you see
 - **Tray icon:** your session percent on a green, amber or red tile (whichever limit is most urgent sets the color), with the weekly percent as a bar along the bottom. A gray tile means the last update failed, and `?` means you're signed out.
-- **Flyout:** left-click the tray icon for a panel with a card for the session and the week: time left until the reset and its clock time, percent used and left, and a bar that shows how much of the window has passed (gray, with a white "now" tick) behind how much you've used (color). A pill and one sentence say whether you're under or ahead of pace, for example "At this rate you hit 100% around 3:52 PM, 38m before the reset." Below them are any extra limits claude.ai reports (for example a weekly cap on one model) and which products used this week's allowance (for example "Claude Code 88% · Cowork 12%"). The refresh button updates now. Click away or press Esc to close it.
+- **Flyout:** left-click the tray icon for a panel with a card for the session and the week: time left until the reset and its clock time, percent used and left, and a bar that shows how much of the window has passed (gray, with a white "now" tick) behind how much you've used (color). A pill and one sentence say whether you're under or ahead of pace, for example "At this rate you hit 100% around 3:52 PM, 38m before the reset." Below them are any extra limits claude.ai reports (for example a weekly cap on one model), your bonus credits, and which products used this week's allowance (for example "Claude Code 88% · Cowork 12%"). The refresh button updates now. Click away or press Esc to close it.
 - **Tooltip and menu:** time left and reset time for each limit, plus a line when you're on track to run out before the reset ("Ahead of pace: limit ~3:52 PM"). Right-click the tray icon for the menu.
 - **Floating badge:** a small always-on-top window with a row per limit: percent, time left, the same time-passed bar, and the reset time or a pace warning under it. Drag it anywhere, and right-click it for the menu. **Compact badge** shrinks it to one line led by the session countdown ("2h 14m | 72% wk 61%"), or "Back at 4:30 PM" once you hit the limit.
 - **Menu:** Refresh now, Open usage page, Sign in / Sign out, Show badge, Compact badge, Start with Windows, Quit.
 
 **Pace** compares usage with time: the session window is 5 hours and the weekly ones 7 days, so from the reset time claude-meter knows how much of each window has passed. If you keep using Claude at the rate so far, it projects when you'd reach 100%. "Ahead of pace" means that comes before the reset. In the first 5% of a window it says "Too early to tell". Countdowns redraw every 30 seconds.
+
+**Bonus credits** are promotional dollars that claude.ai spends before your plan limits: the Projects cloud sessions credit and the weekly Claude Duet credit. The flyout and the menu show how much is left and when it ends or renews, and a credit disappears when its offer is over. They never change the tray icon's color, because running out of one just puts you back on your plan limits.
 
 ## Goals
 - Under 10 MB of RAM and about 0% CPU when idle: no async runtime and no GUI framework. (Measured: about 5 MB private memory and 0 CPU between polls.)
@@ -39,7 +41,7 @@ cargo test --locked
 Google, Apple and email sign-in all work in the sign-in window.
 
 ## How it works
-claude.ai's Settings → Usage page reads `GET /api/organizations/{org}/usage?via=plan`. claude-meter calls the same endpoint with your session cookie, once a minute by default (`interval_secs` in the config, never below 30 seconds), and backs off up to 10 minutes after errors. It's an undocumented endpoint, so parsing is tolerant and may need updates if claude.ai changes it.
+claude.ai's Settings → Usage page reads `GET /api/organizations/{org}/usage?via=plan`. claude-meter calls the same endpoint with your session cookie, once a minute by default (`interval_secs` in the config, never below 30 seconds), and backs off up to 10 minutes after errors. It's an undocumented endpoint, so parsing is tolerant and may need updates if claude.ai changes it. Bonus credits are listed there under code names (`harbor_lantern`, `maple_sundial`), so a new promotion needs a line in `CREDITS` in `claude_api.rs` before it shows up.
 
 ## Architecture
 A layered monolith with the business logic in the middle. The application layer defines traits (ports) for everything it needs from outside, and the infrastructure layer implements them, so the core is tested with fakes instead of the network or Windows.

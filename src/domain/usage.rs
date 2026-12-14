@@ -36,6 +36,33 @@ pub struct Share {
     pub percent: u8,
 }
 
+/// Promotional money that is spent before the plan's limits, e.g. $100 for Projects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Credit {
+    pub name: String,
+    pub used_dollars: f64,
+    pub limit_dollars: f64,
+    /// When the unused part is lost.
+    pub until: Option<DateTime<Utc>>,
+    /// Whether a fresh amount follows at `until`, rather than the offer ending.
+    pub renews: bool,
+}
+
+impl Credit {
+    pub fn remaining_dollars(&self) -> f64 {
+        (self.limit_dollars - self.used_dollars).max(0.0)
+    }
+
+    pub fn percent(&self) -> f32 {
+        (self.used_dollars / self.limit_dollars * 100.0) as f32
+    }
+
+    /// Whether the offer is over, so there is nothing left to show.
+    pub fn ended(&self, now: DateTime<Utc>) -> bool {
+        !self.renews && self.until.is_some_and(|t| t <= now)
+    }
+}
+
 /// Everything the meter knows. A window is `None` when the server didn't report it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Usage {
@@ -45,6 +72,8 @@ pub struct Usage {
     pub others: Vec<Limit>,
     /// Who used this week's allowance, largest first; zero shares are left out.
     pub breakdown: Vec<Share>,
+    /// Promotional credits. Running out of one blocks nothing, so they don't affect `level`.
+    pub credits: Vec<Credit>,
 }
 
 impl Usage {
@@ -126,5 +155,20 @@ mod tests {
         u.others.push(Limit { kind: "weekly_opus".into(), window: Window { percent: 95.0, ..Window::default() } });
         assert_eq!(u.level(), Level::Critical);
         assert_eq!(Usage::default().level(), Level::Ok);
+    }
+
+    #[test]
+    fn credits_count_down_and_end() {
+        let t = |s: &str| DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc);
+        let (end, after) = (t("2026-12-14T22:40:00Z"), t("2026-12-14T22:41:00Z"));
+        let mut c = Credit { name: "Projects".into(), used_dollars: 75.0, limit_dollars: 100.0, until: Some(end), renews: false };
+        assert_eq!((c.remaining_dollars(), c.percent()), (25.0, 75.0));
+        assert!(!c.ended(t("2026-12-14T22:39:00Z")));
+        assert!(c.ended(after));
+        c.renews = true;
+        assert!(!c.ended(after));
+        c.used_dollars = 101.0;
+        assert_eq!(c.remaining_dollars(), 0.0);
+        assert_eq!(Usage { credits: vec![c], ..Usage::default() }.level(), Level::Ok);
     }
 }

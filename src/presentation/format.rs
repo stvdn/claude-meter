@@ -1,7 +1,7 @@
 //! Text shown to the person: percentages, countdowns, tooltip and menu lines.
 //! Pure functions, generic over the timezone so tests can pin one.
 
-use crate::domain::{Pace, SESSION_LENGTH, Share, Timing, Usage, WEEK_LENGTH, Window};
+use crate::domain::{Credit, Pace, SESSION_LENGTH, Share, Timing, Usage, WEEK_LENGTH, Window};
 use chrono::{DateTime, TimeZone, Utc};
 use std::fmt::Display;
 
@@ -241,6 +241,36 @@ where
     }
 }
 
+/// `32.59` -> `"$32.59"`, `100.0` -> `"$100"`.
+pub fn dollars(amount: f64) -> String {
+    let cents = (amount * 100.0).round() as i64;
+    if cents % 100 == 0 { format!("${}", cents / 100) } else { format!("${}.{:02}", cents / 100, cents % 100) }
+}
+
+/// When a credit's unused part goes: `"ends Mon 5:40 PM"`, or `"renews Sun Dec 20"` further out.
+pub fn credit_until<Tz: TimeZone>(c: &Credit, now: DateTime<Utc>, tz: &Tz) -> Option<String>
+where
+    Tz::Offset: Display,
+{
+    let t = c.until?;
+    let verb = if c.renews { "renews" } else { "ends" };
+    Some(match (t - now).num_days() {
+        _ if t <= now => format!("{verb} now"),
+        // A weekday alone would be ambiguous from here on.
+        6.. => format!("{verb} {}", date(t, tz)),
+        _ => format!("{verb} {}", when(t, now, tz)),
+    })
+}
+
+/// Menu line for a credit: `"Projects cloud credit 67% · $32.59 left · ends Mon 5:40 PM"`.
+pub fn credit_line<Tz: TimeZone>(c: &Credit, now: DateTime<Utc>, tz: &Tz) -> String
+where
+    Tz::Offset: Display,
+{
+    let until = credit_until(c, now, tz).map(|u| format!(" · {u}")).unwrap_or_default();
+    format!("{} credit {} · {} left{until}", c.name, percent_label(c.percent()), dollars(c.remaining_dollars()))
+}
+
 /// `"This week: Claude Code 88% · Cowork 12%"`, or `None` when there's nothing to show.
 pub fn breakdown_line(shares: &[Share]) -> Option<String> {
     if shares.is_empty() {
@@ -398,6 +428,27 @@ mod tests {
         assert_eq!(limit_label("weekly_opus"), "Week · Opus");
         assert_eq!(limit_label("weekly_claude_code"), "Week · Claude Code");
         assert_eq!(limit_label("monthly_api"), "Monthly Api");
+    }
+
+    #[test]
+    fn credit_lines() {
+        let now = t("2026-12-14T04:00:00Z"); // a Monday
+        let utc = FixedOffset::east_opt(0).unwrap();
+        let mut c = Credit {
+            name: "Projects cloud".into(),
+            used_dollars: 67.409714,
+            limit_dollars: 100.0,
+            until: Some(t("2026-12-14T22:40:13Z")),
+            renews: false,
+        };
+        assert_eq!(credit_line(&c, now, &utc), "Projects cloud credit 67% · $32.59 left · ends 10:40 PM");
+        c.until = Some(t("2026-12-20T19:00:00Z"));
+        c.renews = true;
+        assert_eq!(credit_until(&c, now, &utc).unwrap(), "renews Sun Dec 20");
+        assert_eq!(credit_until(&c, t("2026-12-20T19:00:00Z"), &utc).unwrap(), "renews now");
+        c.until = None;
+        assert_eq!(credit_line(&c, now, &utc), "Projects cloud credit 67% · $32.59 left");
+        assert_eq!((dollars(100.0), dollars(0.05), dollars(1.999)), ("$100".into(), "$0.05".into(), "$2".into()));
     }
 
     #[test]

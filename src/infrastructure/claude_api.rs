@@ -5,7 +5,7 @@
 //! are ignored and a missing window becomes `None` instead of an error.
 
 use crate::application::ports::{FetchError, UsageSource};
-use crate::domain::{Level, Limit, Share, Usage, Window};
+use crate::domain::{Credit, Level, Limit, Share, Usage, Window};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::time::Duration;
@@ -14,6 +14,9 @@ const BASE: &str = "https://claude.ai";
 /// claude.ai sits behind bot protection that rejects unusual clients, so present as a browser.
 const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                           (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
+
+/// claude.ai reports each promotional credit under a code name: (its key, what to call it).
+const CREDITS: &[(&str, &str)] = &[("harbor_lantern", "Projects cloud"), ("maple_sundial", "Claude Duet")];
 
 /// Map claude.ai's `severity` strings. Unknown words give `None`, so our thresholds decide.
 fn parse_severity(s: &str) -> Option<Level> {
@@ -55,7 +58,7 @@ pub fn parse_usage(body: &str) -> Result<Usage, FetchError> {
     if session.is_none() && weekly.is_none() {
         return Err(FetchError::Parse("no session or weekly limit in response".into()));
     }
-    Ok(Usage { session, weekly, others: limits, breakdown: parse_breakdown(&v) })
+    Ok(Usage { session, weekly, others: limits, breakdown: parse_breakdown(&v), credits: parse_credits(&v) })
 }
 
 /// Prefer the dedicated window's numbers, but keep the `limits` entry's severity.
@@ -112,6 +115,23 @@ fn parse_breakdown(v: &Value) -> Vec<Share> {
         .collect();
     shares.sort_by_key(|s| std::cmp::Reverse(s.percent));
     shares
+}
+
+/// The promotional credits in `CREDITS`. One without a positive dollar limit isn't active.
+fn parse_credits(v: &Value) -> Vec<Credit> {
+    CREDITS
+        .iter()
+        .filter_map(|(key, name)| {
+            let c = v.get(key)?;
+            let limit_dollars = c.get("limit_dollars").and_then(Value::as_f64).filter(|d| *d > 0.0)?;
+            let used_dollars = c.get("used_dollars").and_then(Value::as_f64)?;
+            let (resets_at, ends_at) = (parse_time(c.get("resets_at")), parse_time(c.get("ends_at")));
+            // A weekly credit has both times; its last week is cut short by the offer's end.
+            let renews = resets_at.zip(ends_at).is_some_and(|(reset, end)| reset < end);
+            let until = if renews { resets_at } else { ends_at.or(resets_at) };
+            Some(Credit { name: name.to_string(), used_dollars, limit_dollars, until, renews })
+        })
+        .collect()
 }
 
 /// Parse `/api/organizations` and pick the org to read usage from.
@@ -241,6 +261,39 @@ mod tests {
             u.breakdown,
             vec![Share { name: "Claude Code".into(), percent: 88 }, Share { name: "Cowork".into(), percent: 12 }]
         );
+    }
+
+    /// Trimmed from a real response (2026-12-14).
+    #[test]
+    fn parses_promotional_credits() {
+        let body = r#"{
+            "five_hour": {"utilization": 20.0},
+            "harbor_lantern": {"utilization": 67.409714, "resets_at": "2026-12-14T22:40:13Z",
+                "limit_dollars": 100, "used_dollars": 67.409714},
+            "maple_sundial": {"utilization": 0.0, "resets_at": "2026-12-20T19:00:00Z",
+                "limit_dollars": 500, "used_dollars": 0.0, "ends_at": "2027-01-09T07:59:59Z"}
+        }"#;
+        let credits = parse_usage(body).unwrap().credits;
+        let [projects, duet] = &credits[..] else { panic!("expected two credits: {credits:?}") };
+        assert_eq!((projects.name.as_str(), projects.used_dollars, projects.renews), ("Projects cloud", 67.409714, false));
+        assert_eq!(projects.until.unwrap().to_rfc3339(), "2026-12-14T22:40:13+00:00");
+        assert_eq!((duet.name.as_str(), duet.limit_dollars, duet.renews), ("Claude Duet", 500.0, true));
+        assert_eq!(duet.until.unwrap().to_rfc3339(), "2026-12-20T19:00:00+00:00");
+    }
+
+    #[test]
+    fn a_weekly_credits_last_week_stops_at_the_offers_end() {
+        let body = r#"{"five_hour": null, "maple_sundial": {"resets_at": "2027-01-10T19:00:00Z",
+            "limit_dollars": 500, "used_dollars": 1, "ends_at": "2027-01-09T07:59:59Z"}}"#;
+        let c = parse_usage(body).unwrap().credits.remove(0);
+        assert_eq!((c.until.unwrap().to_rfc3339().as_str(), c.renews), ("2027-01-09T07:59:59+00:00", false));
+    }
+
+    #[test]
+    fn inactive_credits_are_left_out() {
+        let body = r#"{"five_hour": null, "harbor_lantern": null,
+            "maple_sundial": {"limit_dollars": null, "used_dollars": null}}"#;
+        assert!(parse_usage(body).unwrap().credits.is_empty());
     }
 
     #[test]

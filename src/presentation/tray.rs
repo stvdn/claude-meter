@@ -218,6 +218,9 @@ impl Ui {
                 let label = format::limit_label(&l.kind);
                 let _ = menu.append(&info(&format::window_line(&label, &l.window, now, tz)));
             }
+            for c in u.credits.iter().filter(|c| !c.ended(now)) {
+                let _ = menu.append(&info(&format::credit_line(c, now, tz)));
+            }
             if let Some(line) = format::breakdown_line(&u.breakdown) {
                 let _ = menu.append(&info(&line));
             }
