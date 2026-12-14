@@ -80,6 +80,7 @@ pub(super) fn paint(c: &Rgb, alpha: u8) -> Paint<'static> {
     p
 }
 
+#[allow(clippy::too_many_arguments, reason = "plain geometry, like the other drawing helpers")]
 pub(super) fn rounded_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: &Rgb, alpha: u8) {
     if w <= 0.0 || h <= 0.0 {
         return;
@@ -422,4 +423,3 @@ mod tests {
         assert_eq!(number(100.0), "100");
     }
 }
-

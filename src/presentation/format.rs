@@ -147,11 +147,9 @@ where
             when(runs_out, now, tz),
             countdown(runs_out, resets_at)
         ),
-        Pace::Limited => format!(
-            "You've used all of this limit. It resets at {}, in {}.",
-            when(resets_at, now, tz),
-            countdown(now, resets_at)
-        ),
+        Pace::Limited => {
+            format!("You've used all of this limit. It resets at {}, in {}.", when(resets_at, now, tz), countdown(now, resets_at))
+        }
     }
 }
 
@@ -404,10 +402,7 @@ mod tests {
 
     #[test]
     fn breakdown_lines() {
-        let shares = vec![
-            Share { name: "Claude Code".into(), percent: 88 },
-            Share { name: "Cowork".into(), percent: 12 },
-        ];
+        let shares = vec![Share { name: "Claude Code".into(), percent: 88 }, Share { name: "Cowork".into(), percent: 12 }];
         assert_eq!(breakdown_line(&shares).unwrap(), "This week: Claude Code 88% · Cowork 12%");
         assert_eq!(breakdown_line(&[]), None);
     }

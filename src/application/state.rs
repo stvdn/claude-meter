@@ -27,11 +27,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(
-        sessions: Box<dyn SessionStore>,
-        settings_store: Box<dyn SettingsStore>,
-        autostart: Box<dyn Autostart>,
-    ) -> Self {
+    pub fn new(sessions: Box<dyn SessionStore>, settings_store: Box<dyn SettingsStore>, autostart: Box<dyn Autostart>) -> Self {
         let settings = settings_store.load();
         let status = if sessions.load().is_some() { Status::Loading } else { Status::SignedOut };
         Self { settings, usage: None, status, rejected_session: None, sessions, settings_store, autostart }

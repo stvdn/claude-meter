@@ -3,8 +3,8 @@
 //! `infrastructure`: `main` hands it the adapters.
 
 mod badge;
-mod flyout;
 pub mod cli;
+mod flyout;
 mod format;
 mod login_window;
 mod render;

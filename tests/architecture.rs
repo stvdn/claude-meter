@@ -23,8 +23,18 @@ const LAYER_RULES: &[(&str, &[&str])] = &[
 
 /// External crates that belong in the outer layers only.
 const OUTER_CRATES: &[&str] = &[
-    "tao", "wry", "tray_icon", "softbuffer", "tiny_skia", "ab_glyph", "ureq", "keyring", "windows_sys", "windows_registry",
-    "serde_json", "toml",
+    "tao",
+    "wry",
+    "tray_icon",
+    "softbuffer",
+    "tiny_skia",
+    "ab_glyph",
+    "ureq",
+    "keyring",
+    "windows_sys",
+    "windows_registry",
+    "serde_json",
+    "toml",
 ];
 const INNER_LAYERS: &[&str] = &["domain", "application"];
 

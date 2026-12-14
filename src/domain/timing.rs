@@ -128,7 +128,10 @@ mod tests {
         // Ten minutes into the window: too early to tell.
         let early = session(30.0, "2026-11-23T17:20:00Z").timing(now, SESSION_LENGTH).unwrap();
         assert_eq!(early.pace, Pace::TooEarly);
-        assert_eq!(session(0.0, "2026-11-23T15:00:00Z").timing(now, SESSION_LENGTH).unwrap().pace, Pace::Under { projected: 0.0 });
+        assert_eq!(
+            session(0.0, "2026-11-23T15:00:00Z").timing(now, SESSION_LENGTH).unwrap().pace,
+            Pace::Under { projected: 0.0 }
+        );
     }
 
     #[test]
