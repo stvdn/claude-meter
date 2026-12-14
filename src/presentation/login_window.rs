@@ -220,7 +220,7 @@ mod tests {
 
     #[test]
     fn removing_a_profile_deletes_it_and_tolerates_a_missing_one() {
-        let dir = std::env::temp_dir().join(format!("claude-meter-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("claude-meter-test-profile-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("Default")).unwrap();
         std::fs::write(dir.join("Default").join("Cookies"), b"x").unwrap();
         let no_delay = std::time::Duration::ZERO;

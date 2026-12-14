@@ -28,6 +28,14 @@ cargo run -- --logout            # forget the saved session
 cargo build --release            # target\release\claude-meter.exe, no console window
 ```
 
+Every pull request runs these checks on GitHub Actions (`.github/workflows/ci.yml`). To run them yourself:
+
+```bash
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
 Google, Apple and email sign-in all work in the sign-in window.
 
 ## How it works

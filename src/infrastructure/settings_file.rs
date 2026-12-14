@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn round_trips_through_a_file() {
-        let dir = std::env::temp_dir().join(format!("claude-meter-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("claude-meter-test-settings-{}", std::process::id()));
         let store = SettingsFile { path: dir.join("config.toml") };
         let s = Settings { badge_x: Some(10), badge_y: Some(-5), org_id: Some("abc".into()), ..Settings::default() };
         store.save(&s);
