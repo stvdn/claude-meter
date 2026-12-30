@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- App icon: a usage gauge around clock hands. Drawn at 32 px and up; icon-small.svg covers smaller sizes. -->
+  <defs>
+  <linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3aa76c"/>
+  <stop offset="1" stop-color="#24774a"/>
+  </linearGradient></defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#g)"/>
+  <path d="M70.02 194.98A82 82 0 1 1 185.98 194.98" fill="none" stroke="#1d5f3b" stroke-width="28" stroke-linecap="round"/>
+  <path d="M70.02 194.98A82 82 0 0 1 184.13 77.22" fill="none" stroke="#fff" stroke-width="28" stroke-linecap="round"/>
+  <path d="M128 92V137L159 155" fill="none" stroke="#fff" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
