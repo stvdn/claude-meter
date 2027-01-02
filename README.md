@@ -4,6 +4,17 @@ A tiny Windows tray app, written in Rust, that always shows how much of your Cla
 
 > **Status:** Milestone 2 is done: tray icon, floating badge, background polling, sign-in from the tray, and start with Windows.
 
+## Install
+1. Download [`claude-meter.exe`](https://github.com/stvdn/claude-meter/releases/latest/download/claude-meter.exe) from the [latest release](https://github.com/stvdn/claude-meter/releases/latest). There is no installer.
+2. Put it in a folder where it can stay: **Start with Windows** remembers the exe's location, so turn that option off and on again if you move it.
+3. Run it, and sign in to claude.ai in the window that opens.
+
+The exe isn't code-signed, so Windows SmartScreen may say "Windows protected your PC". If you downloaded it from the link above, choose **More info**, then **Run anyway**.
+
+It needs 64-bit Windows with the WebView2 runtime, which is built into Windows 11. On Windows 10, [install it from Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/) if the sign-in window doesn't open.
+
+To update, quit claude-meter from its menu and replace the exe with the new one.
+
 ## What you see
 - **Tray icon:** your session percent on a green, amber or red tile (whichever limit is most urgent sets the color), with the weekly percent as a bar along the bottom. A gray tile means the last update failed, and `?` means you're signed out.
 - **Flyout:** left-click the tray icon for a panel with a card for the session and the week: time left until the reset and its clock time, percent used and left, and a bar that shows how much of the window has passed (gray, with a white "now" tick) behind how much you've used (color). A pill and one sentence say whether you're under or ahead of pace, for example "At this rate you hit 100% around 3:52 PM, 38m before the reset." Below them are any extra limits claude.ai reports (for example a weekly cap on one model) and which products used this week's allowance (for example "Claude Code 88% · Cowork 12%"). The refresh button updates now. Click away or press Esc to close it.
@@ -37,6 +48,17 @@ cargo test --locked
 ```
 
 Google, Apple and email sign-in all work in the sign-in window.
+
+## Release
+Pushing a version tag builds the exe on GitHub Actions (`.github/workflows/release.yml`) and publishes it as a GitHub release.
+
+1. Set `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, and merge both to `main`.
+2. Tag that commit on `main` and push the tag. It has to match the version:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
 
 ## How it works
 claude.ai's Settings → Usage page reads `GET /api/organizations/{org}/usage?via=plan`. claude-meter calls the same endpoint with your session cookie, once a minute by default (`interval_secs` in the config, never below 30 seconds), and backs off up to 10 minutes after errors. It's an undocumented endpoint, so parsing is tolerant and may need updates if claude.ai changes it.
