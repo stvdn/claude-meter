@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- App icon below 32 px: same picture, bolder and edge to edge so it stays readable. -->
+  <rect width="256" height="256" rx="52" fill="#2f8f5b"/>
+  <path d="M65.77 202.23A88 88 0 1 1 190.23 202.23" fill="none" stroke="#1d5f3b" stroke-width="36" stroke-linecap="round"/>
+  <path d="M65.77 202.23A88 88 0 0 1 188.24 75.85" fill="none" stroke="#fff" stroke-width="36" stroke-linecap="round"/>
+  <path d="M128 92V140L154 156" fill="none" stroke="#fff" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

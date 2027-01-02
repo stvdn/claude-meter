@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" width="96" alt="">
+
 # claude-meter
 
 A tiny Windows tray app, written in Rust, that always shows how much of your Claude plan's usage you have left: the 5-hour session limit and the weekly limit. It works whether you chat in the Claude desktop app or on claude.ai.
@@ -48,6 +50,8 @@ cargo test --locked
 ```
 
 Google, Apple and email sign-in all work in the sign-in window.
+
+The app icon is drawn in `assets/icon.svg`, with a bolder `assets/icon-small.svg` for sizes under 32 px. `assets/icon.ico` holds both as pictures from 16 to 256 px, and `build.rs` puts it into the exe. After changing an SVG, export the `.ico` again.
 
 ## Release
 Pushing a version tag builds the exe on GitHub Actions (`.github/workflows/release.yml`) and publishes it as a GitHub release.

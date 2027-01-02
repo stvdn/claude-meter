@@ -11,9 +11,10 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use tao::dpi::LogicalSize;
+use tao::dpi::{LogicalSize, PhysicalSize};
 use tao::event_loop::EventLoopWindowTarget;
-use tao::window::{Window, WindowBuilder, WindowId};
+use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
+use tao::window::{Icon, Window, WindowBuilder, WindowId};
 use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_2, ICoreWebView2CookieList};
 use webview2_com::{GetCookiesCompletedHandler, take_pwstr};
 use windows_core::{HSTRING, Interface, PCWSTR, PWSTR};
@@ -21,6 +22,9 @@ use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder, WebViewBuilder
 
 /// Identity providers claude.ai offers on its login page.
 const SIGN_IN_HOSTS: &[&str] = &["accounts.google.com", "appleid.apple.com"];
+
+/// The app icon's resource ID in the exe, set by `build.rs`.
+const APP_ICON: u16 = 1;
 
 /// Whether a popup URL is a sign-in page we should let open.
 fn is_sign_in_popup(url: &str) -> bool {
@@ -75,8 +79,13 @@ struct CookieCheck {
 
 impl LoginWindow {
     pub fn open<T: 'static>(target: &EventLoopWindowTarget<T>, profile: &Path, reject: Option<String>) -> Result<Self> {
+        // Windows wants two sizes: 16 px (scaled) for the title bar, and its default for the taskbar.
+        let title_bar = LogicalSize::new(16, 16).to_physical(target.primary_monitor().map_or(1.0, |m| m.scale_factor()));
+        let icon = |size: Option<PhysicalSize<u32>>| Icon::from_resource(APP_ICON, size).ok();
         let window = WindowBuilder::new()
             .with_title("Sign in to Claude · claude-meter")
+            .with_window_icon(icon(Some(title_bar)))
+            .with_taskbar_icon(icon(None))
             .with_inner_size(LogicalSize::new(480.0, 720.0))
             .build(target)
             .context("creating the sign-in window")?;
